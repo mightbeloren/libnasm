@@ -1,5 +1,5 @@
 NASM = nasm
-NASMFLAGS = -f elf64 -w+all -Werror -g -F dwarf
+NASMFLAGS = -f elf64 -w+all -w-reloc-rel-dword -Werror -g -F dwarf
 
 .PHONY: all clean
 
