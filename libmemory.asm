@@ -12,6 +12,12 @@ memory_alloc:                          ; user must set rdi the required amount o
         syscall                        ; calls mmap syscall and returns address in rax or errno in rax (allocated memory is 0 filled)
         ret
 
+        global memory_realloc:function
+memory_realloc:                        ; user must set rdi to existing address, rsi to old size and rdx to new size
+        mov rax, 25
+        mov r10, 1
+        syscall
+        ret
         global memory_free:function
 memory_free:                           ; user must set rdi to address and rsi to length of bytes to free
         mov rax, 11
