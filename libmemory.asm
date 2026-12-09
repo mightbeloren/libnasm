@@ -1,6 +1,6 @@
 section .text
 
-        global memory_alloc
+        global memory_alloc:function
 memory_alloc:                          ; user must set rdi the required amount of bytes
         mov rax, 9
         mov rsi, rdi                   ; Required allocation size in bytes
@@ -12,13 +12,13 @@ memory_alloc:                          ; user must set rdi the required amount o
         syscall                        ; calls mmap syscall and returns address in rax or errno in rax (allocated memory is 0 filled)
         ret
 
-        global memory_free
+        global memory_free:function
 memory_free:                           ; user must set rdi to address and rsi to length of bytes to free
         mov rax, 11
         syscall
         ret
 
-        global memory_copy
+        global memory_copy:function
 memory_copy:                           ; user must set rdi to destination address, and rsi to source address and rdx to length of bytes to copy
         mov rax, rdi                   ; return destination address in rax
         mov rcx, rdx                   ; load length from rdx to rcx cause rcx is used by movsb as counter to increment
@@ -26,7 +26,7 @@ memory_copy:                           ; user must set rdi to destination addres
         rep movsb                      ; repear moving bytes until rcx is 0
         ret
 
-        global memory_move
+        global memory_move:function
 memory_move:                           ; user must set rdi (destination address) rsi (source address) rcx (bytes to move)
         mov rax, rdi                   ; return destinatino address in rax
         mov rcx, rdx                   ; load length from rdx

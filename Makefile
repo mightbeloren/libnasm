@@ -1,8 +1,8 @@
 .PHONY: all clean
 
-all: libmemory.a libmemory.so
+all: libmemory.a libmemory.so libstring.a libstring.so
 
-libmemory.o: libmemory.asm
+%.o: %.asm
 	nasm -f elf64 $< -o $@
 
 libmemory.a: libmemory.o
@@ -11,5 +11,11 @@ libmemory.a: libmemory.o
 libmemory.so: libmemory.o
 	ld -shared -o $@ $<
 
+libstring.a: libstring.o
+	ar rcs $@ $<
+
+libstring.so: libstring.o libmemory.so
+	ld -shared -o $@ libstring.o -L. -lmemory
+
 clean:
-	rm -f libmemory.o libmemory.a libmemory.so
+	rm -f *.o *.a *.so

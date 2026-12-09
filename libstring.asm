@@ -1,0 +1,100 @@
+; depends on libmemory.asm to allocate free or move or copy the string bytes in memory
+
+        extern memory_alloc
+        extern memory_free
+        extern memory_copy
+        extern memory_move
+
+section .text
+        global string_length:function
+string_length:                         ; get length of the string
+        global string_init:function
+string_init:                           ; initialize the string structure with capcity 0 and length 0 and pointer with allocated memory
+        mov rdi, 24
+        sub rsp, 8
+        call memory_alloc wrt ..plt
+        add rsp, 8
+        cmp rax, 0                     ; compare whether the function returned 0 if not then it means it failed
+        jl .failed_struct_alloc        ; struct allocation failed
+
+        push rax                       ; save structure address
+        mov rdi, 1024                  ; move 1024 bytes into rdi to allocate for actual string data
+        call memory_alloc wrt ..plt    ; call memory_alloc to initialize 1024 bytes of memory
+        cmp rax, 0                     ; compare whether the function returned 0 if not then it means it failed
+        jl .failed_string_alloc        ; string data allocation failed
+
+        pop rdi                        ; restore structure address
+        mov [rdi+0], rax               ; store the returned address in the first field of string
+        mov qword [rdi+8], 0           ; set second field of string to 0 (length)
+        mov qword [rdi+16], 1024       ; set third field of string to 1024 (capacity)
+        mov rax, rdi
+        ret
+.failed_struct_alloc:
+        ret
+.failed_string_alloc:
+        pop rdi                        ; restore structure address
+        push rax                       ; save allocation error
+        mov rsi, 24
+        call memory_free wrt ..plt
+        pop rax                        ; restore allocation error
+        ret
+        global string_destroy:function
+string_destroy:                        ; free the string
+        mov rax, 0                     ; set rax to 0
+        test rdi, rdi                  ; check whether rdi (struct address) is 0
+        jz .done                       ; return if user did not set rdi to struct address
+
+        push rdi                       ; save structure address
+        mov qword rsi, [rdi+16]        ; set rdi to third field value of struct
+        mov qword rdi, [rdi]           ; set rdi to first field value of struct which is data pointer address
+        call memory_free wrt ..plt     ; call memory_free
+        pop rdi                        ; restore struct address
+        test rax, rax                  ; test if call suceeded in rax
+        jnz .done                      ; jump to done if rax is non zero which means free returned failure
+
+        mov rsi, 24                    ; move 24 into rsi
+        sub rsp, 8
+        call memory_free wrt ..plt     ; call memory_free to free the allocated memory for struct
+        add rsp, 8
+.done:
+        ret
+        global string_compare:function
+string_compare:                        ; compare between two strings, rdi and rsi should be set to the string structures addresses
+        test rdi, rdi                  ; check whether rdi is not 0
+        jz .failed                     ; jump to failed
+
+        test rsi, rsi                  ; check whether rsi is not 0
+        jz .failed                     ; jump to failed
+
+        mov rcx, [rdi+8]               ; mov first string length field to rcx
+        cmp rcx, [rsi+8]               ; compare the lengths of both strings
+        jne .failed                    ; if both strings length is difference then they are not same
+
+        mov rdi, [rdi]                 ; move the rdi buffer to rdi
+        mov rsi, [rsi]                 ; move the rsi buffer to rsi
+
+        cld                            ; set direction to forward
+        repe cmpsb                     ; repeat until equal compare single byte (sets ZERO_FLAG to 0 if all bytes are equal)
+        jnz .failed                    ; jump to failed if the zero flag is not zero
+
+        mov rax, 0
+        ret
+.failed:
+        mov rax, 1                     ; failed to compare
+        ret
+        global string_concat:function
+string_concat:                         ; concat two strings
+        global string_find:function
+string_find:                           ; find substring in string
+        global string_insert:function
+string_insert:                         ; insert substring at position
+        global string_remove:function
+string_remove:                         ; remove substring at position
+        global string_trim:function
+string_trim:                           ; trim whitespaces in string
+        global string_split:function
+string_split:                          ; split by delimeter char
+        global string_prepend:function
+string_prepend:                        ; prepends substring to the string
+        global string_append:function
+string_append:                         ; appends substring to the string
