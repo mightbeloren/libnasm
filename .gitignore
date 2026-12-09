@@ -1,0 +1,28 @@
+# Object files
+*.o
+
+# Static libraries
+*.a
+
+# Shared libraries
+*.so
+*.so.*
+
+# Build directories
+build/
+bin/
+dist/
+
+# Debug files
+*.lst
+*.log
+core
+core.*
+
+# Editor temporary files
+*.swp
+*.swo
+*~
+
+# Test executables
+/tests/bin/
