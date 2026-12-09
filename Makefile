@@ -1,9 +1,12 @@
+NASM = nasm
+NASMFLAGS = -f elf64 -w+all -Werror -g -F dwarf
+
 .PHONY: all clean
 
 all: libmemory.a libmemory.so libstring.a libstring.so
 
 %.o: %.asm
-	nasm -f elf64 $< -o $@
+	$(NASM) $(NASMFLAGS) $< -o $@
 
 libmemory.a: libmemory.o
 	ar rcs $@ $<
