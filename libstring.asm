@@ -7,7 +7,15 @@
 
 section .text
         global string_length:function
-string_length:                         ; get length of the string
+string_length:                         ; user must set struct address in rdi
+        test rdi, rdi
+        jz .done
+
+        mov rax, [rdi+8]
+        ret
+.done:
+        mov rax, -1                    ; set rax to -1 if user did not set rdi to struct address
+        ret                            ; return
         global string_init:function
 string_init:                           ; initialize the string structure with capcity 0 and length 0 and pointer with allocated memory
         mov rdi, 24
@@ -85,7 +93,47 @@ string_compare:                        ; compare between two strings, rdi and rs
         global string_concat:function
 string_concat:                         ; concat two strings
         global string_find:function
-string_find:                           ; find substring in string
+string_find:                           ; user must set rdi to source string address, rsi to substring buffer and rdx to substring length
+        test rdi, rdi
+        jz .failed                     ; jump to failed to return -1 cause rdi must not be 0
+
+        test rsi, rsi
+        jz .failed                     ; jump to failed to return -1 cause rsi must not be 0
+
+        test rdx, rdx                  ; jump to empty cause cant compare if substring is empty so return 0
+        jz .empty
+
+        cmp rdx, [rdi+8]               ; compare if substring length is greater than source string
+        ja .failed                     ; if substring length is greater than source string jump to failed
+
+        mov r8, [rdi+8]                ; mov source string length into r8 register
+        sub r8, rdx                    ; substract substring length from source string length to get last possible starting index
+
+        mov r9, [rdi]                  ; save source string actual buffer
+        mov r10, rsi                   ; save substrnig buffer
+        mov rax, 0                     ; setcurrent index to 0
+
+        cld                            ; set direction
+.loop:                                 ; loop until
+        lea rdi, [r9+rax]              ; mov source string + the rax (counter) into rdi
+        mov rsi, r10                   ; mov substring buffer into rsi from r10
+        mov rcx, rdx                   ; move substring length into rcx to perform cmpsb later
+
+        repe cmpsb
+        je .found
+
+        inc rax                        ; increment current index
+        cmp rax, r8                    ; compare current index is less than or equal to last possible start index
+        jbe .loop                      ; if below or equal continue to loop
+.failed:
+        mov rax, -1                    ; move -1 to rax
+        ret
+.empty:
+        mov rax, 0                     ; mov 0 to rax
+        ret
+.found:
+        ret
+
         global string_insert:function
 string_insert:                         ; insert substring at position
         global string_remove:function
