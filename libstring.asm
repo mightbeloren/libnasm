@@ -386,3 +386,137 @@ string_append:                         ; appends substring to the string, user m
 .failed:
         mov rax, -1
         ret
+
+        global string_clear:function
+string_clear:                          ; user must set rdi to string struct address, resets length to 0 (buffer and capacity are kept)
+        test rdi, rdi
+        jz .failed
+
+        mov qword [rdi+8], 0           ; set length field of string to 0
+        xor rax, rax
+        ret
+.failed:
+        mov rax, -1                    ; set rax to -1 if user did not set rdi to struct address
+        ret
+
+        global string_clone:function
+string_clone:                          ; user must set rdi to source string struct address, returns a new string in rax
+        test rdi, rdi
+        jz .failed
+
+        push rdi                       ; save the source string structure address
+        call string_init               ; allocate the new string structure and buffer
+        pop rdi                        ; restore the source string structure address
+        test rax, rax
+        js .failed                     ; jump to failed if string_init returned an error
+
+        mov rsi, [rdi]                 ; source string buffer
+        mov rdx, [rdi+8]               ; source string length
+        mov rdi, rax                   ; destination string structure address
+        push rax
+        call string_append             ; copy the source bytes into the new string
+        cmp rax, 0
+        pop rax                        ; restore new string structure address
+        jne .failed_append
+        ret                            ; return the new string structure address
+
+.failed_append:
+        mov rdi, rax                   ; free the partially built string
+        sub rsp, 8
+        call string_destroy
+        add rsp, 8
+.failed:
+        mov rax, -1                    ; allocation or copy failed
+        ret
+
+        global string_to_upper:function
+string_to_upper:                       ; user must set rdi to string struct address, turns the string to uppercase in place
+        test rdi, rdi
+        jz .failed
+
+        mov r9, [rdi+8]                ; store length in r9
+        mov r10, [rdi]                 ; store string buffer in r10
+        cmp r9, 0                      ; check length is greater than 0 if 0 jump to .empty
+        je .empty
+        mov r8, 0                      ; set loop counter to 0
+.loop:
+        mov al, [r10+r8]               ; load current byte
+        cmp al, 'a'
+        jb .next                       ; below 'a', not a lowercase letter
+
+        cmp al, 'z'
+        ja .next                       ; above 'z', not a lowercase letter
+
+        and al, 0xDF                   ; clear bit 5 to convert a-z to A-Z
+        mov [r10+r8], al
+.next:
+        inc r8
+        cmp r8, r9
+        jb .loop
+
+.empty:
+        mov rax, 0
+        ret
+.failed:
+        mov rax, -1
+        ret
+
+        global string_to_lower:function
+string_to_lower:                       ; user must set rdi to string struct address, turns the string to lowercase in place
+        test rdi, rdi
+        jz .failed
+
+        mov r9, [rdi+8]                ; store length in r9
+        mov r10, [rdi]                 ; store string buffer in r10
+        cmp r9, 0                      ; check length is greater than 0 if 0 jump to .empty
+        je .empty
+        mov r8, 0                      ; set loop counter to 0
+.loop:
+        mov al, [r10+r8]               ; load current byte
+        cmp al, 'A'
+        jb .next                       ; below 'A', not an uppercase letter
+
+        cmp al, 'Z'
+        ja .next                       ; above 'Z', not an uppercase letter
+
+        or al, 0x20                    ; set bit 5 to convert A-Z to a-z
+        mov [r10+r8], al
+.next:
+        inc r8
+        cmp r8, r9
+        jb .loop
+
+.empty:
+        mov rax, 0
+        ret
+.failed:
+        mov rax, -1
+        ret
+
+        global string_at:function
+string_at:                             ; user must set rdi to string struct address and rsi to the index, returns the byte in rax
+        test rdi, rdi
+        jz .failed
+
+        cmp rsi, [rdi+8]               ; compare index with length
+        jae .failed                    ; index is out of bounds
+
+        mov rdi, [rdi]                 ; move string buffer into rdi
+        movzx rax, byte [rdi+rsi]      ; load byte at index and zero extend it
+        ret
+
+.failed:
+        mov rax, -1                    ; invalid struct or index out of bounds
+        ret
+
+        global string_capacity:function
+string_capacity:                       ; user must set rdi to string struct address, returns the capacity in rax
+        test rdi, rdi
+        jz .failed
+
+        mov rax, [rdi+16]              ; move capacity field into rax
+        ret
+
+.failed:
+        mov rax, -1                    ; set rax to -1 if user did not set rdi to struct address
+        ret
