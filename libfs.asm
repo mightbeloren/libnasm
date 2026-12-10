@@ -112,6 +112,70 @@ file_read:
         mov rax, -1
         ret
         global file_write:function
+file_write:
+        mov r10, 0x241
+        jmp file_write_internal
         global file_append:function
+file_append:
+        mov r10, 0x441
+        jmp file_write_internal
+file_write_internal:
+        test rdi, rdi
+        jz .failed
+
+        test rsi, rsi
+        jz .failed
+
+        push rsi                       ; save rsi (write buffer)
+        push rdx                       ; save rdx(length to write)
+
+.open_loop:
+        mov rax, 2
+        mov rsi, r10
+        mov rdx, 0o644
+        syscall
+        cmp rax, -4
+        je .open_loop
+
+        pop rdx                        ; restore rdx
+        pop rsi                        ; restore rsi
+
+        test rax, rax
+        js .failed
+
+        mov rdi, rax
+        mov r8, 0
+        cmp rdx, 0
+        jz .done
+.write_loop:
+        mov rax, 1
+        syscall
+
+        cmp rax, -4
+        je .write_loop
+
+        test rax, rax
+        jle .failed_write
+
+        add r8, rax
+        add rsi, rax
+        sub rdx, rax
+        jnz .write_loop
+
+.done:
+        mov rax, 3
+        syscall
+        test rax, rax
+        jnz .failed
+        mov rax, r8
+        ret
+.failed_write:
+        mov rax, 3
+        syscall
+        jmp .failed
+.failed:
+        mov rax, -1
+        ret
+
         global file_copy:function
         global file_move:function
