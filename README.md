@@ -19,6 +19,14 @@ When linking, `libstring` and `libvector` need `libmemory` after them:
 gcc main.c -L. -lstring -lvector -lmemory
 ```
 
+## Tests
+
+```sh
+make test
+```
+
+The test programs are in `tests/libmemory.c`, `tests/libstring.c` and `tests/libvector.c`. They link against the static libraries and are built into `tests/bin/`.
+
 ## Calling convention
 
 All functions use the System V AMD64 convention: arguments in `rdi`, `rsi`, `rdx`, `rcx` (in that order) and the result in `rax`. No other register is preserved, so save what you need around a call. Negative return values come from the kernel (mmap, mremap, munmap) and mean failure, the value is `-errno`.
