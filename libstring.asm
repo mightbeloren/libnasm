@@ -246,5 +246,16 @@ string_trim:                           ; trim whitespaces in string
 string_split:                          ; split by delimeter char
         global string_prepend:function
 string_prepend:                        ; prepends substring to the string
+        mov rcx, 0
+        jmp string_insert
+
         global string_append:function
 string_append:                         ; appends substring to the string
+        test rdi, rdi
+        jz .failed
+
+        mov rcx, [rdi+8]
+        jmp string_insert
+.failed:
+        mov rax, -1
+        ret
