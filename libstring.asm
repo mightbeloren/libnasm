@@ -18,18 +18,18 @@ string_length:                         ; user must set struct address in rdi
         mov rax, -1                    ; set rax to -1 if user did not set rdi to struct address
         ret                            ; return
         global string_init:function
-string_init:                           ; initialize the string structure with capcity 0 and length 0 and pointer with allocated memory
+string_init:                           ; initialize the string structure with capacity 1024 and length 0 and pointer with allocated memory
         mov rdi, 24
         sub rsp, 8
         call memory_alloc wrt ..plt
         add rsp, 8
-        cmp rax, 0                     ; compare whether the function returned 0 if not then it means it failed
+        cmp rax, 0                     ; compare whether the function returned a negative error
         jl .failed_struct_alloc        ; struct allocation failed
 
         push rax                       ; save structure address
         mov rdi, 1024                  ; move 1024 bytes into rdi to allocate for actual string data
         call memory_alloc wrt ..plt    ; call memory_alloc to initialize 1024 bytes of memory
-        cmp rax, 0                     ; compare whether the function returned 0 if not then it means it failed
+        cmp rax, 0                     ; compare whether the function returned a negative error
         jl .failed_string_alloc        ; string data allocation failed
 
         pop rdi                        ; restore structure address
@@ -54,11 +54,11 @@ string_destroy:                        ; free the string
         jz .done                       ; return if user did not set rdi to struct address
 
         push rdi                       ; save structure address
-        mov qword rsi, [rdi+16]        ; set rdi to third field value of struct
+        mov qword rsi, [rdi+16]        ; set rsi to third field value of struct (capacity)
         mov qword rdi, [rdi]           ; set rdi to first field value of struct which is data pointer address
         call memory_free wrt ..plt     ; call memory_free
         pop rdi                        ; restore struct address
-        test rax, rax                  ; test if call suceeded in rax
+        test rax, rax                  ; test if call succeeded in rax
         jnz .done                      ; jump to done if rax is non zero which means free returned failure
 
         mov rsi, 24                    ; move 24 into rsi
@@ -83,16 +83,16 @@ string_compare:                        ; compare between two strings, rdi and rs
         mov rsi, [rsi]                 ; move the rsi buffer to rsi
 
         cld                            ; set direction to forward
-        repe cmpsb                     ; repeat until equal compare single byte (sets ZERO_FLAG to 0 if all bytes are equal)
-        jnz .failed                    ; jump to failed if the zero flag is not zero
+        repe cmpsb                     ; repeat until equal compare single byte (sets ZERO_FLAG to 1 if all bytes are equal)
+        jnz .failed                    ; jump to failed if the zero flag is not set
 
         mov rax, 0
         ret
 .failed:
-        mov rax, 1                     ; failed to compare
+        mov rax, 1                     ; strings are not equal
         ret
         global string_concat:function
-string_concat:                         ; user must set rdi(destination string address) and rsi (source string address)
+string_concat:                         ; user must set rdi (destination string struct address) and rsi (source string struct address)
         test rdi, rdi                  ; check that rdi(destination string address) is not 0
         jz .failed
 
@@ -111,7 +111,7 @@ string_concat:                         ; user must set rdi(destination string ad
         mov rax, -1
         ret
         global string_find:function
-string_find:                           ; user must set rdi to source string address, rsi to substring buffer and rdx to substring length
+string_find:                           ; user must set rdi to source string struct address, rsi to substring buffer and rdx to substring length
         test rdi, rdi
         jz .failed                     ; jump to failed to return -1 cause rdi must not be 0
 
@@ -125,11 +125,11 @@ string_find:                           ; user must set rdi to source string addr
         ja .failed                     ; if substring length is greater than source string jump to failed
 
         mov r8, [rdi+8]                ; mov source string length into r8 register
-        sub r8, rdx                    ; substract substring length from source string length to get last possible starting index
+        sub r8, rdx                    ; subtract substring length from source string length to get last possible starting index
 
         mov r9, [rdi]                  ; save source string actual buffer
-        mov r10, rsi                   ; save substrnig buffer
-        mov rax, 0                     ; setcurrent index to 0
+        mov r10, rsi                   ; save substring buffer
+        mov rax, 0                     ; set current index to 0
 
         cld                            ; set direction
 .loop:                                 ; loop until
@@ -153,7 +153,7 @@ string_find:                           ; user must set rdi to source string addr
         ret
 
         global string_insert:function
-string_insert:                         ; user must set rdi(source string address), rsi (substring), rdx (substring length), rcx (insertion index)
+string_insert:                         ; user must set rdi (source string struct address), rsi (substring buffer), rdx (substring length), rcx (insertion index)
         test rdi, rdi                  ; validate rdi(source string)
         jz .failed
 
@@ -161,7 +161,7 @@ string_insert:                         ; user must set rdi(source string address
         jz .failed
 
         mov r8, [rdi+8]                ; move length into r8
-        cmp rcx, r8                    ; compare that rcx(insertion index) is not outof bounds with the length
+        cmp rcx, r8                    ; compare that rcx (insertion index) is not out of bounds with the length
         ja .failed
 
         test rdx, rdx                  ; check rdx(substring length) is not zero if zero return to .empty
@@ -192,22 +192,22 @@ string_insert:                         ; user must set rdi(source string address
         add rsp, 8
 
         pop rcx                        ; restore index
-        pop rdx                        ; restore source string address
+        pop rdx                        ; restore substring length
         pop rsi                        ; restore substring
-        pop rdi                        ; restore substring length
+        pop rdi                        ; restore source string address
 
-        push rdi                       ; save source strnig address
+        push rdi                       ; save source string address
         push rdx                       ; save substring length
 
-        mov rdi, [rdi]                 ; move rdi+index into rdi
-        lea rdi, [rdi+rcx]
+        mov rdi, [rdi]                 ; load string buffer address into rdi
+        lea rdi, [rdi+rcx]             ; add insertion index to the buffer address
 
         sub rsp, 8
         call memory_copy wrt ..plt
         add rsp, 8
 
-        pop rdx                        ; restore source string addres
-        pop rdi                        ; restore substring length
+        pop rdx                        ; restore substring length
+        pop rdi                        ; restore source string address
 
         add [rdi+8], rdx
 
@@ -240,7 +240,7 @@ string_insert:                         ; user must set rdi(source string address
         pop rsi
         pop rdi
 
-        test rax, rax                  ; check realloc suceeded
+        test rax, rax                  ; check realloc succeeded
         js .failed
 
         mov [rdi], rax                 ; move new reallocated address into source string buffer
@@ -256,7 +256,7 @@ string_insert:                         ; user must set rdi(source string address
         ret
 
         global string_remove:function
-string_remove:                         ; user must set rdi to source string struct address and rsi to start index and rdx to no of bytes to remove from start index
+string_remove:                         ; user must set rdi to source string struct address and rsi to start index and rdx to number of bytes to remove from start index
         test rdi, rdi                  ; check rdi is not 0
         jz .failed                     ; jump to .failed if 0
 
@@ -264,7 +264,7 @@ string_remove:                         ; user must set rdi to source string stru
         ja .failed
 
         mov r8, rsi                    ; move rsi (start index) into r8
-        add r8, rdx                    ; add rdx (count) to rsi (start index)
+        add r8, rdx                    ; add rdx (count) to r8 (start index)
         jc .failed                     ; check overflow
 
         cmp r8, [rdi+8]                ; compare that r8 is below length and not out of bounds
@@ -313,10 +313,10 @@ string_trim:                           ; trim whitespaces in string
 
         mov al, [r10+r8]               ; move buffer byte at index[counter] into 8bit register
 
-        cmp al, 32                     ; check that the byte is not 32(space)
+        cmp al, 32                     ; check that the byte is not 32 (space)
         je .forward_whitespace         ; if it is space jump to forward_whitespace to increment the counter and jump back to forward loop
 
-        cmp al, 9                      ; chcek that the byte is not below 9, 9-13 are whitespace characters
+        cmp al, 9                      ; check that the byte is not below 9, 9-13 are whitespace characters
         jb .nonwhitespace
 
         cmp al, 13                     ; check that the byte is not above 13, 9-13 are whitespace characters
@@ -326,7 +326,7 @@ string_trim:                           ; trim whitespaces in string
         jmp .forward_trim_loop         ; jump back to forward loop
 
 .allwhitespaces:
-        mov qword [rdi+8], 0           ; set length field of stirng to 0 since all are whitespaces
+        mov qword [rdi+8], 0           ; set length field of string to 0 since all are whitespaces
         jmp .empty                     ; jump to empty label
 
 .nonwhitespace:
@@ -338,14 +338,14 @@ string_trim:                           ; trim whitespaces in string
         cmp al, 32                     ; same comparison with space
         je .backward_whitespace
 
-        cmp al, 9                      ; same comparrision with 9-13
+        cmp al, 9                      ; same comparison with 9-13
         jb .trim                       ; jump to trim
 
-        cmp al, 13                     ; same comparisioon with 9-13
+        cmp al, 13                     ; same comparison with 9-13
         ja .trim                       ; jump to trim
 
 .backward_whitespace:
-        dec r9                         ; decrement the endindex
+        dec r9                         ; decrement the end index
         jmp .backward_trim_loop        ; jump to backward loop
 .trim:
         push rdi                       ; save string address
@@ -372,12 +372,12 @@ string_trim:                           ; trim whitespaces in string
         mov rax, -1                    ; move -1 into rax
         ret
         global string_prepend:function
-string_prepend:                        ; prepends substring to the string
+string_prepend:                        ; prepends substring to the string, user must set rdi (source string struct address), rsi (substring buffer), rdx (substring length)
         mov rcx, 0
         jmp string_insert
 
         global string_append:function
-string_append:                         ; appends substring to the string
+string_append:                         ; appends substring to the string, user must set rdi (source string struct address), rsi (substring buffer), rdx (substring length)
         test rdi, rdi
         jz .failed
 
