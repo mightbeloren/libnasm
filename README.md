@@ -1,9 +1,10 @@
 # libnasm
 
-Small x86-64 Linux libraries written in NASM, using raw syscalls. There are two files:
+Small x86-64 Linux libraries written in NASM, using raw syscalls. There are three files:
 
 - `libmemory.asm` — allocation, reallocation and raw memory copy/move.
 - `libstring.asm` — a growing string type built on top of `libmemory.asm`.
+- `libvector.asm` — a generic growing array for fixed-size elements, built on top of `libmemory.asm`.
 
 ## Build
 
@@ -11,11 +12,11 @@ Small x86-64 Linux libraries written in NASM, using raw syscalls. There are two 
 make
 ```
 
-This produces `libmemory.a`, `libmemory.so`, `libstring.a` and `libstring.so`.
-When linking, `libstring` needs `libmemory` after it:
+This produces `libmemory.a`, `libmemory.so`, `libstring.a`, `libstring.so`, `libvector.a` and `libvector.so`.
+When linking, `libstring` and `libvector` need `libmemory` after them:
 
 ```sh
-gcc main.c -L. -lstring -lmemory
+gcc main.c -L. -lstring -lvector -lmemory
 ```
 
 ## Calling convention
@@ -67,3 +68,33 @@ All functions that take a "struct" argument expect a pointer to this structure i
 | `string_clone` | `rdi` = struct | new struct address, or -1 on failure | Creates a new string with the same contents. The caller must destroy the clone with `string_destroy`. |
 
 `string_insert` can also fail with -1 when the index is past the length, when `rdi` or `rsi` is 0, or when capacity arithmetic overflows.
+
+## libvector.asm
+
+The vector is a 32 byte structure:
+
+| Offset | Field | Meaning |
+|---|---|---|
+| 0 | `data` | pointer to the element buffer |
+| 8 | `length` | number of stored elements |
+| 16 | `capacity` | number of elements the buffer can hold |
+| 24 | `element size` | bytes per element |
+
+`vector_init` takes the element size in bytes and starts with room for 16 elements. Elements are copied by value, so the vector can hold any fixed-size type. Functions that take an "element address" copy the element from that address. When the buffer is full it doubles the capacity (or grows to the needed size, whichever is larger).
+
+| Function | Arguments | Returns | Description |
+|---|---|---|---|
+| `vector_init` | `rdi` = element size in bytes | struct address, or a negative value | Allocates the 32 byte struct and a buffer for 16 elements. Length 0, capacity 16. |
+| `vector_destroy` | `rdi` = struct | 0 on success, negative errno, or 0 if `rdi` is 0 | Frees the element buffer, then the struct. If freeing the buffer fails the struct is left allocated. |
+| `vector_at` | `rdi` = struct, `rsi` = index | address of the element, or 0 | Returns a pointer into the buffer, it is not a copy. Valid until the next resize. |
+| `vector_push` | `rdi` = struct, `rsi` = element address | 0 on success, -1 on failure | Copies the element to the end and increases the length. |
+| `vector_pop` | `rdi` = struct, `rsi` = destination or 0 | 0 on success, -1 if empty | Copies the last element to `rsi` and decreases the length. If `rsi` is 0 the element is dropped. |
+| `vector_insert` | `rdi` = struct, `rsi` = element address, `rdx` = index | 0 on success, -1 on failure | Shifts the elements from the index onward one place to the right, then copies the new element in. |
+| `vector_remove` | `rdi` = struct, `rsi` = start index, `rdx` = count | 0 on success, -1 on failure | Shifts the elements after the removed block left and decreases the length. |
+| `vector_set` | `rdi` = struct, `rsi` = index, `rdx` = element address | 0 on success, -1 on failure | Overwrites an existing element. The index must be below the length. |
+| `vector_length` | `rdi` = struct | element count, or -1 if `rdi` is 0 | Returns the length field. |
+| `vector_capacity` | `rdi` = struct | element capacity, or -1 if `rdi` is 0 | Returns the capacity field. |
+| `vector_clear` | `rdi` = struct | 0 on success, -1 if `rdi` is 0 | Sets the length to 0. The buffer and capacity are kept. |
+| `vector_reserve` | `rdi` = struct, `rsi` = minimum capacity | 0 on success, -1 on failure | Grows the buffer to at least `rsi` elements. Does nothing if the capacity is already enough. |
+
+`vector_insert` accepts an index equal to the length (append). These functions return -1 when the struct pointer is 0, and `vector_insert`, `vector_push` and `vector_set` also return -1 when the element pointer is 0. `vector_insert` and `vector_remove` return -1 when an index or count is out of bounds.
