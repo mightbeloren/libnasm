@@ -239,7 +239,46 @@ string_insert:                         ; user must set rdi(source string address
         ret
 
         global string_remove:function
-string_remove:                         ; remove substring at position
+string_remove:                         ; user must set rdi to source string struct address and rsi to start index and rdx to no of bytes to remove from start index
+        test rdi, rdi                  ; check rdi is not 0
+        jz .failed                     ; jump to .failed if 0
+
+        cmp rsi, [rdi+8]               ; compare rsi(start index) with length of the source string
+        ja .failed
+
+        mov r8, rsi                    ; move rsi (start index) into r8
+        add r8, rdx                    ; add rdx (count) to rsi (start index)
+        jc .failed                     ; check overflow
+
+        cmp r8, [rdi+8]                ; compare that r8 is below length and not out of bounds
+        ja .failed
+
+        push rdx
+        push rdi                       ; save source string struct address
+
+        mov rdi, [rdi]                 ; move string buffer into rdi
+        lea rdi, [rdi+rsi]             ; calculate the starting address
+        lea rsi, [rdi+rdx]             ; calculate end address
+
+        pop r9
+        mov rdx, [r9+8]
+        sub rdx, r8
+        push r9
+
+        sub rsp, 8
+        call memory_move wrt ..plt
+        add rsp, 8
+
+        pop rdi
+        pop rdx
+
+        sub qword [rdi+8], rdx
+        mov rax, 0
+        ret
+
+.failed:
+        mov rax, -1
+        ret
         global string_trim:function
 string_trim:                           ; trim whitespaces in string
         global string_split:function
