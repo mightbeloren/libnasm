@@ -298,8 +298,79 @@ string_remove:                         ; user must set rdi to source string stru
         ret
         global string_trim:function
 string_trim:                           ; trim whitespaces in string
-        global string_split:function
-string_split:                          ; split by delimeter char
+        test rdi, rdi                  ; check that rdi is not 0
+        jz .failed
+
+        cmp qword [rdi+8], 0           ; check that length of the string is not 0
+        je .empty
+
+        mov r8, 0                      ; move 0 into r8 for forward counting
+        mov qword r9, [rdi+8]          ; move string length into r9
+        mov r10, [rdi]                 ; move rdi string buffer into r10
+.forward_trim_loop:
+        cmp r8, r9                     ; compare count with length if both same it means all the bytes are whitespaces
+        jae .allwhitespaces
+
+        mov al, [r10+r8]               ; move buffer byte at index[counter] into 8bit register
+
+        cmp al, 32                     ; check that the byte is not 32(space)
+        je .forward_whitespace         ; if it is space jump to forward_whitespace to increment the counter and jump back to forward loop
+
+        cmp al, 9                      ; chcek that the byte is not below 9, 9-13 are whitespace characters
+        jb .nonwhitespace
+
+        cmp al, 13                     ; check that the byte is not above 13, 9-13 are whitespace characters
+        ja .nonwhitespace
+.forward_whitespace:
+        inc r8                         ; increment forward counter
+        jmp .forward_trim_loop         ; jump back to forward loop
+
+.allwhitespaces:
+        mov qword [rdi+8], 0           ; set length field of stirng to 0 since all are whitespaces
+        jmp .empty                     ; jump to empty label
+
+.nonwhitespace:
+.backward_trim_loop:
+        cmp r9, r8                     ; compare that end index is not greater than counter
+        jbe .trim                      ; if end index is less than or equal to counter it means we have to do the trimming
+        mov al, [r10+r9-1]             ; move byte from backward end index to 8bit register
+
+        cmp al, 32                     ; same comparison with space
+        je .backward_whitespace
+
+        cmp al, 9                      ; same comparrision with 9-13
+        jb .trim                       ; jump to trim
+
+        cmp al, 13                     ; same comparisioon with 9-13
+        ja .trim                       ; jump to trim
+
+.backward_whitespace:
+        dec r9                         ; decrement the endindex
+        jmp .backward_trim_loop        ; jump to backward loop
+.trim:
+        push rdi                       ; save string address
+        mov rdi, [rdi]                 ; move string buffer address into rdi
+        lea rsi, [rdi+r8]              ; calculate source address
+        sub r9, r8                     ; calculate length to move
+        mov rdx, r9                    ; store length into rdx
+
+        push rdx                       ; save length
+
+        sub rsp, 8
+        call memory_move wrt ..plt
+        add rsp, 8
+
+        pop rdx                        ; restore length
+        pop rdi                        ; restore string address
+        mov qword [rdi+8], rdx         ; update string length to new length
+        xor rax, rax                   ; set rax to 0
+        ret
+.empty:
+        mov rax, 0                     ; mov 0 into rax
+        ret
+.failed:
+        mov rax, -1                    ; move -1 into rax
+        ret
         global string_prepend:function
 string_prepend:                        ; prepends substring to the string
         mov rcx, 0
