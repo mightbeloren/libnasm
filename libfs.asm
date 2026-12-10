@@ -73,9 +73,12 @@ file_read:
         jz .zero_read
 
         push rsi
+.open_loop:
         mov rax, 2
         xor rsi, rsi
         syscall
+        cmp rax, -4
+        je .open_loop
         pop rsi
 
         test rax, rax
@@ -86,6 +89,9 @@ file_read:
 .read_loop:
         xor rax, rax
         syscall
+
+        cmp rax, -4
+        je .read_loop
 
         test rax, rax
         js .failed_read
@@ -99,6 +105,10 @@ file_read:
 .done:
         mov rax, 3
         syscall
+
+        test rax, rax
+        jnz .failed
+
         mov rax, r8
         ret
 .failed_read:
