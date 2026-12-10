@@ -1,6 +1,7 @@
 ; depends on libmemory.asm to allocate free or move or copy the string bytes in memory
 
         extern memory_alloc
+        extern memory_realloc
         extern memory_free
         extern memory_copy
         extern memory_move
@@ -135,7 +136,108 @@ string_find:                           ; user must set rdi to source string addr
         ret
 
         global string_insert:function
-string_insert:                         ; insert substring at position
+string_insert:                         ; user must set rdi(source string address), rsi (substring), rdx (substring length), rcx (insertion index)
+        test rdi, rdi                  ; validate rdi(source string)
+        jz .failed
+
+        test rsi, rsi                  ; validate rsi (substring)
+        jz .failed
+
+        mov r8, [rdi+8]                ; move length into r8
+        cmp rcx, r8                    ; compare that rcx(insertion index) is not outof bounds with the length
+        ja .failed
+
+        test rdx, rdx                  ; check rdx(substring length) is not zero if zero return to .empty
+        jz .empty
+
+        add r8, rdx                    ; add substring length to r8(length of source string)
+        jc .failed                     ; overflow check
+        cmp r8, [rdi+16]               ; compare final length after insertion with capacity
+        ja .insufficient
+        jmp .insert
+
+.insert:
+        push rdi                       ; save source string address
+        push rsi                       ; save substring
+        push rdx                       ; save substring length
+        push rcx                       ; save index
+
+        mov r8, [rdi+8]                ; Source length
+        sub r8, rcx                    ; Bytes to move
+
+        mov rdi, [rdi]                 ; Buffer address
+        lea rsi, [rdi+rcx]             ; Source address
+        lea rdi, [rsi+rdx]             ; Destination address
+        mov rdx, r8                    ; Bytes to move
+
+        sub rsp, 8
+        call memory_move wrt ..plt     ; call memory move to move the bytes
+        add rsp, 8
+
+        pop rcx                        ; restore index
+        pop rdx                        ; restore source string address
+        pop rsi                        ; restore substring
+        pop rdi                        ; restore substring length
+
+        push rdi                       ; save source strnig address
+        push rdx                       ; save substring length
+
+        mov rdi, [rdi]                 ; move rdi+index into rdi
+        lea rdi, [rdi+rcx]
+
+        sub rsp, 8
+        call memory_copy wrt ..plt
+        add rsp, 8
+
+        pop rdx                        ; restore source string addres
+        pop rdi                        ; restore substring length
+
+        add [rdi+8], rdx
+
+        xor rax, rax
+        ret
+
+.insufficient:
+        mov r9, [rdi+16]               ; move source string capacity into r9
+        add r9, r9                     ; double capacity
+        jc .failed                     ; overflow check
+
+        cmp r9, r8                     ; compare required length with double capacity
+        cmovb r9, r8                   ; load r8 to r9 if r9 is less than r8
+
+        push rdi
+        push rsi
+        push rdx
+        push rcx
+        push r9
+
+        mov rsi, [rdi+16]              ; move original capacity into rsi
+        mov rdi, [rdi]                 ; move source string buffer into rdi
+        mov rdx, r9                    ; move new capacity into rdx
+
+        call memory_realloc wrt ..plt
+
+        pop r9
+        pop rcx
+        pop rdx
+        pop rsi
+        pop rdi
+
+        test rax, rax                  ; check realloc suceeded
+        js .failed
+
+        mov [rdi], rax                 ; move new reallocated address into source string buffer
+        mov [rdi+16], r9               ; update source string capacity with new capacity
+        jmp .insert                    ; go to insert label to move and copy the substring
+
+.failed:
+        mov rax, -1
+        ret
+
+.empty:
+        mov rax, 0
+        ret
+
         global string_remove:function
 string_remove:                         ; remove substring at position
         global string_trim:function
