@@ -1,4 +1,4 @@
-; depends on libmemory.asm to allocate free or move or copy the string bytes in memory
+; depends on libmemory.asm to allocate or reallocate free or move or copy the string bytes in memory
 
         extern memory_alloc
         extern memory_realloc
@@ -92,7 +92,24 @@ string_compare:                        ; compare between two strings, rdi and rs
         mov rax, 1                     ; failed to compare
         ret
         global string_concat:function
-string_concat:                         ; concat two strings
+string_concat:                         ; user must set rdi(destination string address) and rsi (source string address)
+        test rdi, rdi                  ; check that rdi(destination string address) is not 0
+        jz .failed
+
+        test rsi, rsi                  ; check that rsi(source string address) is not 0
+        jz .failed
+
+        cmp rdi, rsi                   ; check whether destination and source are not the same addresses
+        je .failed
+
+        mov rdx, [rsi+8]
+        mov rsi, [rsi]
+
+        jmp string_append
+
+.failed:
+        mov rax, -1
+        ret
         global string_find:function
 string_find:                           ; user must set rdi to source string address, rsi to substring buffer and rdx to substring length
         test rdi, rdi
