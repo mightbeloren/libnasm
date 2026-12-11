@@ -1,254 +1,458 @@
 ; user space memory allocator backed by mmap
 ;
-; memory_alloc, memory_realloc and memory_free work on a heap made of regions
-; mapped with mmap. The kernel is only called when a new region is needed, so
-; allocate/free/realloc calls that fit in existing space stay in user space.
+; Blocks are contiguous inside regions and carry a 32 byte header and an 8 byte
+; footer (the stride), so a freed block can be merged with its two neighbours.
+; Adjacent free blocks are always merged, which keeps at most one free block
+; between live ones.
 ;
-; Block layout (32 bytes; the pointer returned to the caller points after it):
-;   +0  magic    block marker
-;   +8  capacity payload size in bytes
-;   +16 next     next block in the same size class (only valid while free)
+; Block layout, returned pointer at +32:
+;   +0  magic    block marker             +32  payload (free: next, prev, class)
+;   +8  capacity usable bytes             +stride-8  stride (footer)
+;   +16 region   base of the containing region
 ;   +24 state    0 = free, 1 = allocated
 ;
-; Blocks are 32 byte aligned, so returned pointers are 32 byte aligned.
+; Region layout:
+;   +0  magic    region marker            +24  top      end of the carved blocks
+;   +8  size     mapping size             +56  footer slot for the first block
+;   +16 next     next region in the list
+;   blocks start at +64
 ;
-; Free blocks are kept in size classes, one list per class. Sizes up to 4096
-; bytes round up to a multiple of 32 (128 classes). Larger sizes round up to
-; the next power of two (one class each). Allocating and freeing are a single
-; list pop or push, so they do not depend on how many blocks are in the heap.
+; Free blocks live in size-class lists: 32 byte stride steps up to 8192 bytes
+; (255 classes), then one class per power of two. Allocate and free are a list
+; pop or push. A fully free non-active region is unmapped with munmap; the
+; active region is kept so that alloc/free cycles do not map and unmap.
 ;
-; When the class list is empty the block is carved from the current region. A
-; block that is the last one carved from the region is returned to the region
-; when it is freed, and memory_realloc grows such a block in place without
-; copying. Regions are never returned to the kernel and the allocator is not
-; thread safe. A freshly mapped region is zero filled, a block taken from a
-; free list is not.
+; A global futex mutex makes the allocator thread safe. The locked helpers are
+; used directly by memory_realloc so it does not deadlock on its own lock.
 
-%define BLOCK_HEADER  32
-%define REGION_SIZE   0x100000
-%define SMALL_MAX     4096
-%define SMALL_CLASSES 128
-%define NUM_CLASSES   176
-%define MAGIC         0x4C49424E41534D42
+%define REGION_HEADER    64
+%define BLOCK_HEADER     32
+%define BLOCK_FOOTER     8
+%define OVERHEAD         40
+%define REGION_SIZE      0x100000
+%define SMALL_STRIDE_MAX 8192
+%define SMALL_CLASSES    255
+%define NUM_CLASSES      320
+%define MAGIC            0x4C49424E41534D42
+%define REGION_MAGIC     0x524547494F4E4D31
+
+%define R_MAGIC 0
+%define R_SIZE  8
+%define R_NEXT  16
+%define R_TOP   24
 
 section .data
 align 16
 free_lists:     times NUM_CLASSES dq 0
+region_list:    dq 0
+active_region:  dq 0
 bump_ptr:       dq 0
 bump_end:       dq 0
+align 4
+allocator_lock: dd 0
 
 section .text
         global memory_alloc:function
-memory_alloc:                          ; user must set rdi to the number of bytes, returns a pointer or -1
+memory_alloc:                          ; rdi = bytes, returns a pointer or -1
+        push rdi
+        lea rdi, [rel allocator_lock]
+        call lock_acquire
+        pop rdi
+        sub rsp, 8
+        call memory_alloc_locked
+        add rsp, 8
+        push rax
+        lea rdi, [rel allocator_lock]
+        call lock_release
+        pop rax
+        ret
+
+memory_alloc_locked:                   ; rdi = bytes, the lock is already held
         push rbx
+        push r12
+        push r13
         test rdi, rdi
-        jz .failed_pop
+        jz .fail
 
-        call memory_round              ; rax = class capacity, rcx = class index
+        call memory_round              ; rax = capacity, rcx = class, rdx = stride
         test rax, rax
-        jz .failed_pop
+        jz .fail
+        mov rbx, rax                   ; capacity
+        mov r12, rcx                   ; class index
+        mov r13, rdx                   ; stride
 
-        mov rbx, rax                   ; rbx holds the class capacity
         lea rdx, [rel free_lists]
-        mov r8, [rdx + rcx*8]          ; first block in this size class
+        mov r8, [rdx + r12*8]
         test r8, r8
         jz .bump
-
-        mov r9, [r8+16]                ; unlink the block from the class list
-        mov [rdx + rcx*8], r9
-        mov qword [r8+24], 1           ; mark it allocated
+        mov r9, [r8 + BLOCK_HEADER]    ; next free block in this class
+        mov [rdx + r12*8], r9
+        test r9, r9
+        jz .popped
+        mov qword [r9 + BLOCK_HEADER + 8], 0
+.popped:
+        mov qword [r8+24], 1
         lea rax, [r8 + BLOCK_HEADER]
-        pop rbx
-        ret
+        jmp .done
 
 .bump:
         mov r8, [rel bump_ptr]
-        lea r9, [r8 + BLOCK_HEADER]
-        add r9, rbx                    ; end of the new block
-        jc .failed_pop
+        lea r9, [r8 + r13]
+        jc .fail
         cmp r9, [rel bump_end]
         ja .new_region
-
 .carve:
         mov [rel bump_ptr], r9
+        mov r10, [rel active_region]
+        mov [r10 + R_TOP], r9
+
         mov r10, MAGIC
         mov [r8+0], r10
         mov [r8+8], rbx
-        mov qword [r8+16], 0
+        mov r10, [rel active_region]
+        mov [r8+16], r10
         mov qword [r8+24], 1
+        mov [r8 + r13 - BLOCK_FOOTER], r13
         lea rax, [r8 + BLOCK_HEADER]
-        pop rbx
-        ret
+        jmp .done
 
 .new_region:
-        mov rdi, rbx
-        add rdi, BLOCK_HEADER          ; bytes needed for this block
-        jc .failed_pop
+        mov rdi, r13
+        add rdi, REGION_HEADER
+        jc .fail
         mov r10, REGION_SIZE
         cmp rdi, r10
-        cmova r10, rdi                 ; map at least one full region
+        cmova r10, rdi
+        add r10, 31                    ; region size is a multiple of 32
+        and r10, -32
 
-        push r10                       ; save the region size
+        push r10
         mov rdi, r10
         sub rsp, 8
         call memory_sys_alloc
         add rsp, 8
         pop r10
         test rax, rax
-        js .failed_pop
+        js .fail
 
         mov r8, rax
-        mov [rel bump_ptr], r8         ; start a fresh region
+        mov r9, REGION_MAGIC
+        mov [r8 + R_MAGIC], r9
+        mov [r8 + R_SIZE], r10
+        mov r9, [rel region_list]
+        mov [r8 + R_NEXT], r9
+        lea r9, [r8 + REGION_HEADER]
+        mov [r8 + R_TOP], r9
+        mov qword [r8 + REGION_HEADER - BLOCK_FOOTER], 0
+        mov [rel region_list], r8
+        mov [rel active_region], r8
+        mov [rel bump_ptr], r9
         lea r9, [r8 + r10]
         mov [rel bump_end], r9
-        lea r9, [r8 + BLOCK_HEADER]
-        add r9, rbx
+        mov r8, [rel bump_ptr]
+        mov r9, r8
+        add r9, r13
         jmp .carve
 
-.failed_pop:
-        pop rbx
-.failed:
+.fail:
         mov rax, -1
+.done:
+        pop r13
+        pop r12
+        pop rbx
         ret
 
-memory_round:                          ; rdi = requested bytes, returns rax = class capacity and rcx = class index (0 on failure)
-        cmp rdi, 32
-        jbe .min
-
-        cmp rdi, SMALL_MAX
+memory_round:                          ; rdi = bytes, rax = capacity, rcx = class, rdx = stride
+        mov rdx, rdi
+        add rdx, OVERHEAD
+        jc .fail
+        cmp rdx, SMALL_STRIDE_MAX
         ja .large
-
-        add rdi, 31                    ; round up to a multiple of 32
-        and rdi, -32
-        mov rax, rdi
-        mov rcx, rdi
+        add rdx, 31
+        and rdx, -32
+        mov rax, rdx
+        sub rax, OVERHEAD
+        mov rcx, rdx
         shr rcx, 5
-        dec rcx                        ; class index = size / 32 - 1
+        sub rcx, 2
         ret
-
-.min:
-        mov eax, 32
-        xor ecx, ecx
-        ret
-
 .large:
-        dec rdi
-        bsr rcx, rdi                   ; round up to the next power of two
+        dec rdx
+        bsr rcx, rdx
         inc rcx
-        cmp rcx, 46                    ; larger than the usable address space
+        cmp rcx, 46
         ja .fail
-        mov rax, 1
-        shl rax, cl
-        add rcx, SMALL_CLASSES - 13    ; the first large class is 8192 (2^13)
+        mov rdx, 1
+        shl rdx, cl
+        mov rax, rdx
+        sub rax, OVERHEAD
+        add rcx, SMALL_CLASSES - 14
         ret
-
 .fail:
         xor eax, eax
+        xor ecx, ecx
+        xor edx, edx
         ret
 
-        global memory_free:function
-memory_free:                           ; user must set rdi to the pointer, rsi is ignored, returns 0 or -1
-        test rdi, rdi
-        jz .ok
-
-        test rdi, 31                   ; payloads are 32 byte aligned
-        jnz .failed
-
+class_index:                           ; rdi = capacity, rax = class index
         mov rax, rdi
-        sub rax, BLOCK_HEADER
-        mov rcx, MAGIC
-        cmp [rax+0], rcx               ; validate the block header
-        jne .failed
-        cmp qword [rax+24], 1          ; catch a double free
-        jne .failed
-
-        mov rcx, [rel bump_ptr]        ; is it the last block carved from the region?
-        lea rdx, [rax + BLOCK_HEADER]
-        add rdx, [rax+8]
-        cmp rdx, rcx
-        jne .push
-
-        mov [rel bump_ptr], rax        ; give the space back to the region
-        mov qword [rax+0], 0           ; clear the header, a second free must fail
-        xor eax, eax
-        ret
-
-.push:
-        mov rdx, [rax+8]               ; the capacity selects the size class
-        push rax
-        mov rdi, rdx
-        call class_index
-        pop rdx
-        lea rcx, [rel free_lists]
-        mov r8, [rcx + rax*8]
-        mov [rdx+16], r8               ; link the block at the head of its class
-        mov qword [rdx+24], 0
-        mov [rcx + rax*8], rdx
-.ok:
-        xor eax, eax
-        ret
-.failed:
-        mov rax, -1
-        ret
-
-class_index:                           ; rdi = block capacity, returns rax = class index
-        cmp rdi, SMALL_MAX
+        add rax, OVERHEAD
+        cmp rax, SMALL_STRIDE_MAX
         ja .large
-        mov rax, rdi
         shr rax, 5
-        dec rax
+        sub rax, 2
         ret
 .large:
-        bsr rax, rdi
-        sub rax, 13
+        bsr rax, rax
+        sub rax, 14
         add rax, SMALL_CLASSES
         ret
 
-        global memory_realloc:function
-memory_realloc:                        ; user must set rdi to the pointer, rsi to the old size (ignored) and rdx to the new size
-        test rdi, rdi
-        jz .alloc                      ; realloc(0, size) behaves like alloc
+unlink_block:                          ; rdi = free block header, removes it in O(1)
+        mov rax, [rdi + BLOCK_HEADER + 16]   ; stored class index
+        mov rdx, [rdi + BLOCK_HEADER + 8]    ; previous free block
+        mov rcx, [rdi + BLOCK_HEADER]        ; next free block
 
         test rdx, rdx
-        jz .free_zero                  ; realloc(ptr, 0) frees the block and returns 0
+        jz .head
+        mov [rdx + BLOCK_HEADER], rcx
+        jmp .next
+.head:
+        lea r8, [rel free_lists]
+        mov [r8 + rax*8], rcx
+.next:
+        test rcx, rcx
+        jz .done
+        mov [rcx + BLOCK_HEADER + 8], rdx
+.done:
+        ret
 
-        test rdi, 31
-        jnz .failed
-
-        mov rax, rdi
-        sub rax, BLOCK_HEADER
-        mov rcx, MAGIC
-        cmp [rax+0], rcx               ; validate the block header
-        jne .failed
-        cmp qword [rax+24], 1
-        jne .failed
-
+memory_free_locked:                    ; rdi = pointer, rsi is ignored, the lock is held
         push rbx
         push r12
+        push r13
+        push r14
+        push r15
+        test rdi, rdi
+        jz .ok
+        test rdi, 31
+        jnz .fail
+        mov rbx, rdi
+        sub rbx, BLOCK_HEADER
+        mov rax, MAGIC
+        cmp [rbx+0], rax
+        jne .fail
+        cmp qword [rbx+24], 1
+        jne .fail
+
+        mov r12, [rbx+16]              ; region
+        test r12, r12
+        jz .fail
+        mov rax, REGION_MAGIC
+        cmp [r12 + R_MAGIC], rax
+        jne .fail
+        mov r13, [rbx+8]               ; capacity
+        add r13, OVERHEAD              ; stride
+        lea rax, [rbx + r13 - BLOCK_FOOTER]
+        cmp [rax], r13
+        jne .fail
+
+        ; merge with the next block if it is free
+        lea r14, [rbx + r13]
+        mov rax, [r12 + R_TOP]
+        cmp r14, rax
+        jae .prev
+        mov rax, MAGIC
+        cmp [r14+0], rax
+        jne .prev
+        cmp qword [r14+24], 0
+        jne .prev
+        cmp [r14+16], r12
+        jne .prev
+        mov rdi, r14
+        call unlink_block
+        mov rax, [r14+8]
+        add rax, OVERHEAD
+        add r13, rax
+        mov rax, r13
+        sub rax, OVERHEAD
+        mov [rbx+8], rax
+        lea rdx, [rbx + r13 - BLOCK_FOOTER]
+        mov [rdx], r13
+
+        ; merge with the previous block if it is free
+.prev:
+        lea rax, [r12 + REGION_HEADER]
+        cmp rbx, rax
+        jbe .top
+        mov r14, [rbx - BLOCK_FOOTER]  ; previous stride
+        test r14, r14
+        jz .top
+        mov r15, rbx
+        sub r15, r14
+        mov rax, MAGIC
+        cmp [r15+0], rax
+        jne .top
+        cmp qword [r15+24], 0
+        jne .top
+        cmp [r15+16], r12
+        jne .top
+        mov rdi, r15
+        call unlink_block
+        add r13, r14
+        mov rbx, r15
+        mov rax, r13
+        sub rax, OVERHEAD
+        mov [rbx+8], rax
+        lea rdx, [rbx + r13 - BLOCK_FOOTER]
+        mov [rdx], r13
+
+        ; the block ends at the active region top, give the space back
+.top:
+        mov rax, [rel active_region]
+        cmp r12, rax
+        jne .reclaim
+        lea rdx, [rbx + r13]
+        cmp rdx, [rel bump_ptr]
+        jne .push
+        mov [rel bump_ptr], rbx
+        mov [r12 + R_TOP], rbx
+        mov qword [rbx+0], 0
+        jmp .ok
+
+        ; a fully free non-active region is unmapped
+.reclaim:
+        mov rax, [r12 + R_TOP]
+        lea rdx, [rbx + r13]
+        cmp rdx, rax
+        jne .push
+        lea rax, [r12 + REGION_HEADER]
+        cmp rbx, rax
+        jne .push
+        mov rdi, r12
+        call region_unlink
+        test rax, rax
+        js .fail
+        mov rdi, r12
+        mov rsi, [r12 + R_SIZE]
+        call memory_sys_free
+        test rax, rax
+        js .fail
+        jmp .ok
+
+.push:
+        mov rdi, [rbx+8]
+        call class_index               ; rax = class index
+        lea rdx, [rel free_lists]
+        mov rcx, [rdx + rax*8]         ; current head of the class
+        mov [rbx + BLOCK_HEADER], rcx
+        mov qword [rbx + BLOCK_HEADER + 8], 0
+        mov [rbx + BLOCK_HEADER + 16], rax
+        test rcx, rcx
+        jz .no_head
+        mov [rcx + BLOCK_HEADER + 8], rbx
+.no_head:
+        mov qword [rbx+24], 0
+        mov [rdx + rax*8], rbx
+.ok:
+        xor eax, eax
+        jmp .done
+.fail:
+        mov rax, -1
+.done:
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop rbx
+        ret
+
+region_unlink:                         ; rdi = region base, returns 0 or -1
+        lea rdx, [rel region_list]
+        mov rcx, [rdx]
+.loop:
+        test rcx, rcx
+        jz .missing
+        cmp rcx, rdi
+        je .found
+        lea rdx, [rcx + R_NEXT]
+        mov rcx, [rdx]
+        jmp .loop
+.found:
+        mov rax, [rdi + R_NEXT]
+        mov [rdx], rax
+        xor eax, eax
+        ret
+.missing:
+        mov rax, -1
+        ret
+
+        global memory_free:function
+memory_free:                           ; rdi = pointer, rsi is ignored
+        push rdi
+        lea rdi, [rel allocator_lock]
+        call lock_acquire
+        pop rdi
         sub rsp, 8
-        mov rbx, rax                   ; rbx holds the old block header
+        call memory_free_locked
+        add rsp, 8
+        push rax
+        lea rdi, [rel allocator_lock]
+        call lock_release
+        pop rax
+        ret
+
+memory_realloc_locked:                 ; rdi = pointer, rsi is ignored, rdx = new size
+        push rbx
+        push r12
+        push r13
+        push r14
+        push r15
+        test rdi, rdi
+        jz .alloc
+        test rdx, rdx
+        jz .free_zero
+        test rdi, 31
+        jnz .fail
+        mov rbx, rdi
+        sub rbx, BLOCK_HEADER
+        mov rax, MAGIC
+        cmp [rbx+0], rax
+        jne .fail
+        cmp qword [rbx+24], 1
+        jne .fail
+        mov r12, [rbx+8]               ; old capacity
+        mov r13, r12
+        add r13, OVERHEAD              ; old stride
+        lea rax, [rbx + r13 - BLOCK_FOOTER]
+        cmp [rax], r13
+        jne .fail
 
         mov rdi, rdx
-        call memory_round              ; rax = new capacity
+        call memory_round              ; rax = capacity, rdx = stride
         test rax, rax
-        jz .failed_pop
-        cmp rax, [rbx+8]               ; the block is already big enough
+        jz .fail
+        mov r14, rax                   ; new capacity
+        mov r15, rdx                   ; new stride
+        cmp r14, r12
         jbe .same
 
-        mov r8, [rel bump_ptr]         ; only the last block of the region can grow in place
-        lea r9, [rbx + BLOCK_HEADER]
-        add r9, [rbx+8]
-        cmp r9, r8
+        mov rax, [rel active_region]
+        cmp [rbx+16], rax
         jne .move
-
-        lea r9, [rbx + BLOCK_HEADER]
-        add r9, rax                    ; new end of the block
-        jc .failed_pop
-        cmp r9, [rel bump_end]
+        lea rcx, [rbx + r13]
+        cmp rcx, [rel bump_ptr]
+        jne .move
+        lea rcx, [rbx + r15]
+        jc .fail
+        cmp rcx, [rel bump_end]
         ja .move
 
-        mov [rel bump_ptr], r9         ; grow in place, nothing is copied
-        mov [rbx+8], rax
+        mov [rel bump_ptr], rcx        ; grow the top block in place
+        mov [rax + R_TOP], rcx
+        mov [rbx+8], r14
+        lea rax, [rbx + r15 - BLOCK_FOOTER]
+        mov [rax], r15
         lea rax, [rbx + BLOCK_HEADER]
         jmp .done
 
@@ -257,102 +461,143 @@ memory_realloc:                        ; user must set rdi to the pointer, rsi t
         jmp .done
 
 .move:
-        mov rdi, rax
-        call memory_alloc              ; allocate a bigger block
+        mov rdi, r14
+        call memory_alloc_locked
         test rax, rax
-        js .failed_pop
-        mov r12, rax                   ; save the new payload pointer
-
-        mov rsi, rbx
-        add rsi, BLOCK_HEADER          ; source is the old payload
-        mov rdi, r12                   ; destination is the new payload
-        mov rdx, [rbx+8]               ; copy the whole old payload
+        js .fail
+        mov r14, rax                   ; new payload
+        mov rdi, r14
+        lea rsi, [rbx + BLOCK_HEADER]
+        mov rdx, r12
         call memory_copy
-        lea rdi, [rbx + BLOCK_HEADER]  ; release the old block
-        mov rsi, [rbx+8]
-        call memory_free
-        mov rax, r12
-.done:
-        add rsp, 8
-        pop r12
-        pop rbx
-        ret
-.failed_pop:
-        add rsp, 8
-        pop r12
-        pop rbx
-.failed:
-        mov rax, -1
-        ret
+        lea rdi, [rbx + BLOCK_HEADER]
+        mov rsi, r12
+        call memory_free_locked
+        mov rax, r14
+        jmp .done
 
 .alloc:
         mov rdi, rdx
-        jmp memory_alloc
-
+        call memory_alloc_locked
+        jmp .done
 .free_zero:
-        sub rsp, 8
-        call memory_free
-        add rsp, 8
+        call memory_free_locked
         test rax, rax
-        js .failed
+        js .fail
         xor eax, eax
+        jmp .done
+.fail:
+        mov rax, -1
+.done:
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop rbx
         ret
 
-; raw syscall helpers used as the backing store by the allocator, local to this file
+        global memory_realloc:function
+memory_realloc:                        ; rdi = pointer, rsi = old size (ignored), rdx = new size
+        push rdi
+        push rdx
+        sub rsp, 8
+        lea rdi, [rel allocator_lock]
+        call lock_acquire
+        add rsp, 8
+        pop rdx
+        pop rdi
+        sub rsp, 8
+        call memory_realloc_locked
+        add rsp, 8
+        push rax
+        lea rdi, [rel allocator_lock]
+        call lock_release
+        pop rax
+        ret
+
+lock_acquire:                          ; rdi = lock word, futex based mutex
+        xor eax, eax
+        mov edx, 1
+        lock cmpxchg dword [rdi], edx
+        jz .acquired
+.contended:
+        mov eax, 1
+        mov edx, 2
+        lock cmpxchg dword [rdi], edx
+.retry:
+        cmp dword [rdi], 0
+        je .again
+        mov eax, 202                   ; futex
+        xor esi, esi                   ; FUTEX_WAIT
+        mov edx, 2
+        xor r10d, r10d                 ; no timeout
+        syscall
+.again:
+        xor eax, eax
+        mov edx, 2
+        lock cmpxchg dword [rdi], edx
+        jz .acquired
+        jmp .retry
+.acquired:
+        ret
+
+lock_release:                          ; rdi = lock word
+        xor eax, eax
+        xchg dword [rdi], eax
+        cmp eax, 2
+        jne .done
+        mov eax, 202                   ; futex
+        mov esi, 1                     ; FUTEX_WAKE
+        mov edx, 1
+        syscall
+.done:
+        ret
+
 memory_sys_alloc:                      ; rdi = bytes, returns address or -errno
         mov rax, 9
-        mov rsi, rdi                   ; required allocation size in bytes
-        mov rdi, 0                     ; no hint
+        mov rsi, rdi
+        mov rdi, 0
         mov rdx, 0x3                   ; PROT_READ | PROT_WRITE
         mov r10, 0x22                  ; MAP_PRIVATE | MAP_ANONYMOUS
-        mov r8, -1                     ; no file descriptor
-        mov r9, 0                      ; no offset
-        syscall                        ; mmap, the memory is zero filled
+        mov r8, -1
+        mov r9, 0
+        syscall
         ret
 
-memory_sys_realloc:                    ; rdi = old address, rsi = old size, rdx = new size, returns address or -errno
-        mov rax, 25
-        mov r10, 1                     ; MREMAP_MAYMOVE, the kernel may move the mapping
-        syscall                        ; mremap
-        ret
-
-memory_sys_free:                       ; rdi = address, rsi = length in bytes, returns 0 or -errno
+memory_sys_free:                       ; rdi = address, rsi = length, returns 0 or -errno
         mov rax, 11
-        syscall                        ; munmap
+        syscall
         ret
 
         global memory_copy:function
-memory_copy:                           ; user must set rdi to destination address, and rsi to source address and rdx to length of bytes to copy
-        mov rax, rdi                   ; return destination address in rax
-        mov rcx, rdx                   ; load length from rdx to rcx cause rcx is used by movsb as counter to increment
-        cld                            ; copy direction (forward) std for backward
-        rep movsb                      ; repeat moving bytes until rcx is 0
+memory_copy:                           ; rdi = destination, rsi = source, rdx = bytes
+        mov rax, rdi
+        mov rcx, rdx
+        cld
+        rep movsb
         ret
 
         global memory_move:function
-memory_move:                           ; user must set rdi (destination address) rsi (source address) rdx (bytes to move)
-        mov rax, rdi                   ; return destination address in rax
-        mov rcx, rdx                   ; load length from rdx
-        cmp rcx, 0                     ; compare whether rcx is 0
-        je .done                       ; if rcx is 0 just return
-
-        cmp rdi, rsi                   ; compare destination with source to decide the copy direction
-        je .done                       ; if both addresses are the same there is nothing to move
-        jbe .forward                   ; jump to .forward local label to perform forward copy when destination is lower than source
-
-.backward:                             ; does backward (insertion) copy
-        add rdi, rcx                   ; add (rcx) length to rdi (destination)
-        sub rdi, 1                     ; subtract 1 from (rdi) destination to get the effective address with 0 based indexing
-        add rsi, rcx                   ; add (rcx) length to rsi (source)
-        sub rsi, 1                     ; subtract 1 from (rsi) source to get the effective address with 0 based indexing
-
-        std                            ; set direction backward to push bytes due to insertion in the middle
+memory_move:                           ; rdi = destination, rsi = source, rdx = bytes
+        mov rax, rdi
+        mov rcx, rdx
+        cmp rcx, 0
+        je .done
+        cmp rdi, rsi
+        je .done
+        jbe .forward
+.backward:
+        add rdi, rcx
+        sub rdi, 1
+        add rsi, rcx
+        sub rsi, 1
+        std
         rep movsb
-        cld                            ; set direction back to forward
+        cld
         ret
-.forward:                              ; does forward (removal) copy
-        cld                            ; set direction to forward to move the bytes to removed parts in the array
+.forward:
+        cld
         rep movsb
-
-.done:                                 ; returns
+.done:
         ret
+

@@ -35,8 +35,9 @@ libfs.so: libfs.o
 CC = gcc
 CFLAGS = -Wall -Wextra -O2
 
-test: tests/bin/libmemory tests/bin/libstring tests/bin/libvector tests/bin/libfs
+test: tests/bin/libmemory tests/bin/libmemory_threads tests/bin/libstring tests/bin/libvector tests/bin/libfs
 	./tests/bin/libmemory
+	./tests/bin/libmemory_threads
 	./tests/bin/libstring
 	./tests/bin/libvector
 	./tests/bin/libfs
@@ -46,6 +47,9 @@ tests/bin:
 
 tests/bin/libmemory: tests/libmemory.c libmemory.a | tests/bin
 	$(CC) $(CFLAGS) $< libmemory.a -o $@
+
+tests/bin/libmemory_threads: tests/libmemory_threads.c libmemory.a | tests/bin
+	$(CC) $(CFLAGS) -pthread $< libmemory.a -o $@
 
 tests/bin/libstring: tests/libstring.c libstring.a libmemory.a | tests/bin
 	$(CC) $(CFLAGS) $< libstring.a libmemory.a -o $@

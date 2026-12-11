@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 void *memory_alloc(size_t size);
 void *memory_realloc(void *ptr, size_t old_size, size_t new_size);
@@ -22,6 +24,32 @@ static int failures;
 static int aligned32(void *p)
 {
     return ((uintptr_t)p & 31) == 0;
+}
+
+/* 1 when p falls inside any mapping in /proc/self/maps, 0 when it does not.
+   Uses open/read so the check itself does not call the allocator. */
+static int mapped(const void *p)
+{
+    static char buf[65536];
+    int fd = open("/proc/self/maps", O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    buf[n] = 0;
+
+    unsigned long addr = (unsigned long)p;
+    char *line = buf;
+    while (line && *line) {
+        char *eol = strchr(line, '\n');
+        unsigned long lo, hi;
+        if (sscanf(line, "%lx-%lx", &lo, &hi) == 2 && addr >= lo && addr < hi)
+            return 1;
+        line = eol ? eol + 1 : NULL;
+    }
+    return 0;
 }
 
 int main(void)
@@ -166,14 +194,44 @@ int main(void)
     CHECK(memory_free(fc_guard, 25000) == 0);
 
     /*
+     * coalescing: two free neighbours merge into one larger block
+     */
+    unsigned char *ca = memory_alloc(3000);   /* stride 3040, capacity 3000 */
+    unsigned char *cb = memory_alloc(3000);
+    unsigned char *cc = memory_alloc(3000);
+    CHECK((long)ca > 0 && (long)cb > 0 && (long)cc > 0);
+    CHECK(memory_free(cb, 3000) == 0);     /* next block is live, no merge */
+    CHECK(memory_free(ca, 3000) == 0);     /* merges with cb, stride 6080 */
+    unsigned char *cm = memory_alloc(6040);/* exactly the merged capacity */
+    CHECK(cm == ca);
+    CHECK(memory_free(cm, 6040) == 0);
+    CHECK(memory_free(cc, 3000) == 0);
+
+    /*
+     * a fully free non-active region is unmapped
+     */
+    size_t region_bytes = 8 * 1024 * 1024;
+    unsigned char *ra = memory_alloc(region_bytes);
+    unsigned char *rb2 = memory_alloc(region_bytes);
+    CHECK((long)ra > 0 && (long)rb2 > 0);
+    CHECK(mapped(ra) == 1);
+    memset(ra, 1, region_bytes);
+    memset(rb2, 2, region_bytes);
+    CHECK(memory_free(rb2, region_bytes) == 0); /* active region, kept */
+    CHECK(mapped(ra) == 1);
+    CHECK(memory_free(ra, region_bytes) == 0);  /* non-active region, unmapped */
+    CHECK(mapped(ra) == 0);
+
+    /*
      * large allocation, which needs its own region
      */
     size_t big_size = 2 * 1024 * 1024;
     unsigned char *big = memory_alloc(big_size);
     CHECK((long)big > 0);
     CHECK(aligned32(big));
-    CHECK(big[0] == 0);                    /* a new region is zero filled */
-    CHECK(big[big_size - 1] == 0);
+    memset(big, 0x11, big_size);           /* the block is writable end to end */
+    CHECK(big[0] == 0x11);
+    CHECK(big[big_size - 1] == 0x11);
     memset(big, 0x3C, big_size);
 
     unsigned char *bigger = memory_realloc(big, big_size, 3 * 1024 * 1024);
