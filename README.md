@@ -136,5 +136,18 @@ File helpers using raw syscalls. Paths are ordinary NUL terminated strings. No b
 | `file_read` | `rdi` = path, `rsi` = buffer, `rdx` = max bytes | bytes read, 0 at end of file or when `rdx` is 0, -1 on failure | Opens read only, reads until the buffer is full or the file ends, then closes. The data is not NUL terminated. |
 | `file_write` | `rdi` = path, `rsi` = buffer, `rdx` = bytes | bytes written, or -1 on failure | Opens with `O_WRONLY \| O_CREAT \| O_TRUNC`, so an existing file is truncated. A zero length write still creates or truncates the file. |
 | `file_append` | `rdi` = path, `rsi` = buffer, `rdx` = bytes | bytes written, or -1 on failure | Opens with `O_WRONLY \| O_CREAT \| O_APPEND`, so the data is added at the end and the file is created if needed. |
+| `file_copy` | `rdi` = source, `rsi` = destination | 0 or -1 | Copies a regular file in chunks (follows source symlinks). Creates the destination with mode `0644` before umask; never replaces an existing entry or preserves source metadata. On I/O failure it attempts to remove the incomplete copy. |
+| `file_move` | `rdi` = source, `rsi` = destination | 0 or -1 | Uses Linux `renameat2` with `RENAME_NOREPLACE`. Fails if the destination exists, the move crosses filesystems, or the kernel/filesystem lacks support for the flag. |
+| `dir_create` | `rdi` = path, `rsi` = mode | 0 or -1 | Creates one directory. Its parent must exist. |
+| `dir_remove` | `rdi` = path | 0 or -1 | Removes one empty directory. |
+| `dir_exists` | `rdi` = path | 0 for a directory, -1 otherwise | Follows symlinks. |
+| `dir_open` | `rdi` = path, `rsi` = iterator state | 0 or -1 | Opens a directory for iteration. Do not reopen a live state without closing it first. |
+| `dir_next` | `rdi` = iterator state, `rsi` = output entry | 1 for an entry, 0 at EOF, -1 on failure | Returns entries in filesystem order, skipping `.` and `..` but retaining other dotfiles. |
+| `dir_close` | `rdi` = iterator state | 0 or -1 | Closes an iterator after a successful open, even if iteration stops early. |
+| `path_join` | `rdi` = left, `rsi` = right, `rdx` = output, `rcx` = capacity | output length or -1 | Inserts a slash if needed. An absolute right path replaces the left path; an empty component adds nothing. |
+| `path_basename` | `rdi` = path, `rsi` = output, `rdx` = capacity | output length or -1 | Returns the last component ignoring trailing slashes, `/` for an all-slash path, or `.` for an empty path. |
+| `path_dirname` | `rdi` = path, `rsi` = output, `rdx` = capacity | output length or -1 | Removes the last component and trailing separators. Returns `.` for a bare name or empty input, and `/` for an all-slash path or direct child of root. |
 
-System call numbers used: `read` = 0, `write` = 1, `open` = 2, `close` = 3, `stat` = 4, `unlink` = 87. `file_copy` and `file_move` are declared but not implemented yet.
+For directory iteration, the caller provides a 4112-byte, 8-byte-aligned state buffer and a separate 257-byte entry buffer. Treat the state as opaque. The entry has a Linux `DT_*` byte at offset 0 (`0` means unknown) and a NUL-terminated name at offset 1 (up to 255 bytes plus NUL). The name is relative to the directory. Only inspect the entry after `dir_next` returns 1.
+
+Path helpers are lexical: they do not access the filesystem, resolve symlinks, or simplify `.` and `..`. Inputs are NUL-terminated and must not overlap the output buffer. Capacity includes room for the terminator; the returned length excludes it. Failure leaves the output unchanged.

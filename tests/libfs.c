@@ -1,6 +1,7 @@
 /* tests/libfs.c - tests for libfs.asm */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -10,6 +11,17 @@ long file_delete(const char *path);
 long file_read(const char *path, void *buf, size_t len);
 long file_write(const char *path, const void *buf, size_t len);
 long file_append(const char *path, const void *buf, size_t len);
+long file_copy(const char *src, const char *dst);
+long file_move(const char *src, const char *dst);
+long dir_create(const char *path, unsigned mode);
+long dir_remove(const char *path);
+long dir_exists(const char *path);
+long dir_open(const char *path, void *state);
+long dir_next(void *state, void *entry);
+long dir_close(void *state);
+long path_join(const char *left, const char *right, char *out, size_t cap);
+long path_basename(const char *path, char *out, size_t cap);
+long path_dirname(const char *path, char *out, size_t cap);
 
 static int failures;
 
@@ -29,6 +41,129 @@ static void make_paths(void)
     snprintf(path, sizeof path, "/tmp/libnasm_libfs_%d", (int)getpid());
     snprintf(link_path, sizeof link_path, "/tmp/libnasm_libfs_link_%d", (int)getpid());
     snprintf(target_path, sizeof target_path, "/tmp/libnasm_libfs_target_%d", (int)getpid());
+}
+
+static void test_paths(void)
+{
+    char out[32] = "unchanged";
+    CHECK(path_join("a", "b", out, 3) == -1 && strcmp(out, "unchanged") == 0);
+    CHECK(path_join("a", "b", out, 4) == 3 && strcmp(out, "a/b") == 0);
+    CHECK(path_join("a/", "b", out, sizeof out) == 3 && strcmp(out, "a/b") == 0);
+    CHECK(path_join("a", "/b", out, sizeof out) == 2 && strcmp(out, "/b") == 0);
+    CHECK(path_join("", "b", out, sizeof out) == 1 && strcmp(out, "b") == 0);
+    CHECK(path_join("a", "", out, sizeof out) == 1 && strcmp(out, "a") == 0);
+    CHECK(path_join("", "", out, 1) == 0 && out[0] == '\0');
+    CHECK(path_join(NULL, "b", out, sizeof out) == -1);
+    CHECK(path_join("a", "b", NULL, 0) == -1);
+
+    CHECK(path_basename("a//file///", out, sizeof out) == 4 && strcmp(out, "file") == 0);
+    CHECK(path_basename("///", out, sizeof out) == 1 && strcmp(out, "/") == 0);
+    CHECK(path_basename("", out, sizeof out) == 1 && strcmp(out, ".") == 0);
+    CHECK(path_basename("file", out, 4) == -1 && strcmp(out, ".") == 0);
+    CHECK(path_dirname("a//file///", out, sizeof out) == 1 && strcmp(out, "a") == 0);
+    CHECK(path_dirname("/file", out, sizeof out) == 1 && strcmp(out, "/") == 0);
+    CHECK(path_dirname("///", out, sizeof out) == 1 && strcmp(out, "/") == 0);
+    CHECK(path_dirname("file", out, sizeof out) == 1 && strcmp(out, ".") == 0);
+    CHECK(path_dirname("", out, sizeof out) == 1 && strcmp(out, ".") == 0);
+    CHECK(path_dirname("a/b", out, 0) == -1 && strcmp(out, ".") == 0);
+}
+
+static void test_copy_move_and_dirs(const char *src, const char *expected, size_t len)
+{
+    char root[] = "/tmp/libnasm_libfs_dir_XXXXXX";
+    char sub[128], copy[128], moved[128], hidden[128], link[128], child[128];
+    _Alignas(8) unsigned char state[4112];
+    struct { unsigned char type; char name[256]; } entry;
+    char out[65536];
+    char *created = mkdtemp(root);
+    CHECK(created != NULL);
+    if (!created)
+        return;
+
+    CHECK(path_join(root, "sub", sub, sizeof sub) > 0);
+    CHECK(path_join(root, "copy", copy, sizeof copy) > 0);
+    CHECK(path_join(root, "moved", moved, sizeof moved) > 0);
+    CHECK(path_join(root, ".hidden", hidden, sizeof hidden) > 0);
+    CHECK(path_join(root, "link", link, sizeof link) > 0);
+    CHECK(dir_exists(sub) == -1);
+    CHECK(dir_create(sub, 0700) == 0);
+    CHECK(dir_create(sub, 0700) == -1);
+    CHECK(dir_exists(sub) == 0);
+    CHECK(symlink(sub, link) == 0);
+    CHECK(dir_exists(link) == 0);
+    CHECK(dir_open(sub, state) == 0);
+    CHECK(dir_next(state, &entry) == 0);
+    CHECK(dir_close(state) == 0);
+    CHECK(dir_next(state, &entry) == -1);
+
+    CHECK(dir_exists(src) == -1);
+    CHECK(dir_open(src, state) == -1);
+    CHECK(dir_close(state) == -1);
+    CHECK(file_copy(sub, copy) == -1);
+    CHECK(file_exists(copy) == -1);
+    CHECK(file_copy(src, copy) == 0);
+    CHECK(file_copy(src, copy) == -1);
+    CHECK(file_read(copy, out, sizeof out) == (long)len);
+    CHECK(memcmp(out, expected, len) == 0);
+    CHECK(file_write(hidden, "", 0) == 0);
+    CHECK(file_move(copy, hidden) == -1);
+    CHECK(file_size(hidden) == 0);
+    CHECK(file_size(copy) == (long)len);
+    CHECK(file_move(copy, moved) == 0);
+    CHECK(file_exists(copy) == -1);
+    CHECK(file_read(moved, out, sizeof out) == (long)len);
+    CHECK(memcmp(out, expected, len) == 0);
+    CHECK(file_move(copy, moved) == -1);
+    CHECK(dir_remove(root) == -1);
+
+    /* Enough entries to require more than one getdents64 buffer. */
+    enum { count = 180 };
+    for (int i = 0; i < count; ++i) {
+        char name[32];
+        snprintf(name, sizeof name, "entry-%03d", i);
+        CHECK(path_join(root, name, child, sizeof child) > 0);
+        CHECK(file_write(child, "", 0) == 0);
+    }
+    int seen[count] = {0};
+    int special = 0;
+    if (dir_open(root, state) == 0) {
+        long status;
+        while ((status = dir_next(state, &entry)) == 1) {
+            int i;
+            if (strcmp(entry.name, "sub") == 0) {
+                special |= 1;
+                CHECK(entry.type == 0 || entry.type == 4);
+            } else if (strcmp(entry.name, "moved") == 0) {
+                special |= 2;
+                CHECK(entry.type == 0 || entry.type == 8);
+            } else if (strcmp(entry.name, ".hidden") == 0) {
+                special |= 4;
+            } else if (strcmp(entry.name, "link") == 0) {
+                special |= 8;
+            } else if (sscanf(entry.name, "entry-%d", &i) == 1 && i >= 0 && i < count) {
+                seen[i]++;
+            } else {
+                CHECK(0);
+            }
+        }
+        CHECK(status == 0);
+        CHECK(dir_close(state) == 0);
+    } else {
+        CHECK(0);
+    }
+    CHECK(special == 15);
+    for (int i = 0; i < count; ++i) {
+        char name[32];
+        CHECK(seen[i] == 1);
+        snprintf(name, sizeof name, "entry-%03d", i);
+        CHECK(path_join(root, name, child, sizeof child) > 0);
+        CHECK(file_delete(child) == 0);
+    }
+    CHECK(file_delete(hidden) == 0);
+    CHECK(file_delete(link) == 0);
+    CHECK(file_delete(moved) == 0);
+    CHECK(dir_remove(sub) == 0);
+    CHECK(dir_remove(root) == 0);
 }
 
 int main(void)
@@ -133,6 +268,8 @@ int main(void)
     memset(big_out, 0, sizeof big_out);
     CHECK(file_read(path, big_out, sizeof big_out) == (long)sizeof big_out);
     CHECK(memcmp(big_out, big, sizeof big) == 0);
+    test_paths();
+    test_copy_move_and_dirs(path, big, sizeof big);
 
     /*
      * writing into a path whose directory does not exist fails
