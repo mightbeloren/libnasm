@@ -2,11 +2,11 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <stddef.h>
+#include <stdint.h>
 
 void *memory_alloc(size_t size);
-void *memory_realloc(void *addr, size_t old_size, size_t new_size);
-long memory_free(void *addr, size_t size);
+void *memory_realloc(void *ptr, size_t old_size, size_t new_size);
+long memory_free(void *ptr, size_t size);
 void *memory_copy(void *dest, const void *src, size_t size);
 void *memory_move(void *dest, const void *src, size_t size);
 
@@ -19,49 +19,189 @@ static int failures;
     } \
 } while (0)
 
+static int aligned32(void *p)
+{
+    return ((uintptr_t)p & 31) == 0;
+}
+
 int main(void)
 {
     /*
-     * memory_alloc
+     * memory_alloc, first blocks come from a fresh (zero filled) region
      */
-    unsigned char *a = memory_alloc(4096);
-    CHECK(a != NULL);
+    unsigned char *a = memory_alloc(100);
     CHECK((long)a > 0);
-    CHECK(a[0] == 0);                     /* mmap memory is zero filled */
-    CHECK(a[4095] == 0);
+    CHECK(aligned32(a));
+    CHECK(a[0] == 0);
+    CHECK(a[99] == 0);
 
-    memset(a, 0xAA, 4096);
-    CHECK(a[0] == 0xAA);
-    CHECK(a[4095] == 0xAA);
+    unsigned char *b = memory_alloc(33);
+    CHECK((long)b > 0);
+    CHECK(aligned32(b));
+    CHECK(b != a);
+    CHECK(b[0] == 0);
+    CHECK(b[32] == 0);
 
-    unsigned char *b = memory_alloc(4096);
-    CHECK(b != NULL);
-    CHECK(b != a);                        /* separate mappings */
-    CHECK(b[0] == 0);                     /* and still zero filled */
+    CHECK((long)memory_alloc(0) == -1);    /* zero size is rejected */
 
-    CHECK((long)memory_alloc(0) < 0);     /* mmap rejects a length of 0 */
+    /* sizes around the 32 byte rounding boundary */
+    for (size_t size = 1; size <= 64; size++) {
+        void *p = memory_alloc(size);
+        CHECK((long)p > 0);
+        CHECK(aligned32(p));
+        CHECK(memory_free(p, size) == 0);
+    }
 
-    unsigned char *big = memory_alloc(1024 * 1024);
-    CHECK(big != NULL);
-    CHECK(big[0] == 0);
-    CHECK(big[1024 * 1024 - 1] == 0);
-    big[0] = 1;
-    big[1024 * 1024 - 1] = 2;             /* the whole mapping is usable */
-    CHECK(memory_free(big, 1024 * 1024) == 0);
+    /*
+     * memory_free, reuse of a freed block and invalid pointers
+     */
+    memset(a, 0xA5, 100);
+    CHECK(memory_free(a, 100) == 0);
+    CHECK(memory_free(b, 33) == 0);
+
+    unsigned char *r1 = memory_alloc(200);
+    CHECK((long)r1 > 0);
+    CHECK(aligned32(r1));
+    memset(r1, 0xA5, 200);
+    CHECK(memory_free(r1, 200) == 0);
+
+    unsigned char *r2 = memory_alloc(200);
+    CHECK(r2 == r1);                       /* the just freed block is reused */
+    CHECK(r2[0] == 0xA5);                  /* reused memory is not cleared */
+    CHECK(r2[199] == 0xA5);
+    CHECK(memory_free(r2, 200) == 0);
+
+    CHECK(memory_free(r2, 200) == -1);     /* double free */
+
+    unsigned char *u = memory_alloc(64);
+    CHECK((long)u > 0);
+    memset(u, 0x11, 64);
+    CHECK(memory_free(u + 1, 63) == -1);   /* unaligned pointer */
+    CHECK(memory_free(u + 32, 32) == -1);  /* aligned, but not a block start */
+    CHECK(memory_free(u, 64) == 0);
+
+    CHECK(memory_free(NULL, 0) == 0);      /* free(0) is a no-op */
+
+    /*
+     * memory_realloc, shrink keeps the block and the contents
+     */
+    unsigned char *p = memory_alloc(100);
+    CHECK((long)p > 0);
+    for (int i = 0; i < 100; i++)
+        p[i] = (unsigned char)i;
+
+    unsigned char *q = memory_realloc(p, 100, 50);
+    CHECK(q == p);
+    for (int i = 0; i < 50; i++)
+        CHECK(q[i] == (unsigned char)i);
+
+    /*
+     * memory_realloc, grow copies the old payload
+     */
+    unsigned char *g = memory_realloc(q, 50, 1000);
+    CHECK((long)g > 0);
+    CHECK(aligned32(g));
+    for (int i = 0; i < 50; i++)
+        CHECK(g[i] == (unsigned char)i);
+    g[999] = 0x5C;                         /* the whole new block is usable */
+    CHECK(memory_free(g, 1000) == 0);
+
+    /*
+     * memory_realloc with a null pointer and with a zero size
+     */
+    void *n = memory_realloc(NULL, 0, 77);
+    CHECK((long)n > 0);
+    CHECK(aligned32(n));
+    CHECK(memory_free(n, 77) == 0);
+
+    unsigned char *z = memory_alloc(64);
+    CHECK((long)z > 0);
+    CHECK(memory_realloc(z, 64, 0) == 0);  /* frees the block */
+    CHECK(memory_free(z, 64) == -1);       /* already freed */
+
+    unsigned char *w = memory_alloc(64);
+    CHECK((long)w > 0);
+    CHECK((long)memory_realloc(w + 1, 64, 128) == -1); /* unaligned pointer */
+    CHECK((long)memory_realloc(u + 32, 64, 128) == -1); /* not a block start */
+    CHECK(memory_free(w, 64) == 0);
+
+    /*
+     * size classes: growth in place and reuse of a freed block
+     */
+    unsigned char *ip = memory_alloc(6000);   /* class 8192 */
+    CHECK((long)ip > 0);
+    memset(ip, 0x42, 6000);
+    unsigned char *ip2 = memory_realloc(ip, 6000, 13000); /* class 16384 */
+    CHECK(ip2 == ip);                      /* the last carved block grows in place */
+    for (int i = 0; i < 6000; i++)
+        CHECK(ip2[i] == 0x42);
+    CHECK(memory_free(ip2, 13000) == 0);   /* returns the space to the region */
+
+    unsigned char *rb = memory_alloc(13000);
+    CHECK(rb == ip2);                      /* the region space is used again */
+    CHECK(memory_free(rb, 13000) == 0);
+    CHECK(memory_free(rb, 13000) == -1);   /* the header was cleared */
+
+    /* a block that is not the last carved one is copied, not moved */
+    unsigned char *cp = memory_alloc(7000);   /* class 8192 */
+    unsigned char *guard = memory_alloc(7000);
+    CHECK((long)cp > 0 && (long)guard > 0);
+    memset(cp, 0x24, 7000);
+    unsigned char *cp2 = memory_realloc(cp, 7000, 15000); /* class 16384 */
+    CHECK((long)cp2 > 0);
+    CHECK(cp2 != cp);
+    for (int i = 0; i < 7000; i++)
+        CHECK(cp2[i] == 0x24);
+    CHECK(memory_free(cp2, 15000) == 0);
+    CHECK(memory_free(guard, 7000) == 0);
+
+    /* a freed block is reused by the next allocation of its class */
+    unsigned char *fc = memory_alloc(25000);  /* class 32768 */
+    unsigned char *fc_guard = memory_alloc(25000);
+    CHECK((long)fc > 0 && (long)fc_guard > 0);
+    CHECK(memory_free(fc, 25000) == 0);    /* not the last block, goes to its class */
+    unsigned char *fc2 = memory_alloc(25000);
+    CHECK(fc2 == fc);                      /* popped from the class list */
+    CHECK(memory_free(fc2, 25000) == 0);
+    CHECK(memory_free(fc_guard, 25000) == 0);
+
+    /*
+     * large allocation, which needs its own region
+     */
+    size_t big_size = 2 * 1024 * 1024;
+    unsigned char *big = memory_alloc(big_size);
+    CHECK((long)big > 0);
+    CHECK(aligned32(big));
+    CHECK(big[0] == 0);                    /* a new region is zero filled */
+    CHECK(big[big_size - 1] == 0);
+    memset(big, 0x3C, big_size);
+
+    unsigned char *bigger = memory_realloc(big, big_size, 3 * 1024 * 1024);
+    CHECK((long)bigger > 0);
+    CHECK(aligned32(bigger));
+    CHECK(bigger[0] == 0x3C);
+    CHECK(bigger[big_size - 1] == 0x3C);
+    CHECK(memory_free(bigger, 3 * 1024 * 1024) == 0);
 
     /*
      * memory_copy
      */
+    unsigned char *src = memory_alloc(4096);
     unsigned char *dst = memory_alloc(4096);
-    CHECK(dst != NULL);
-    CHECK(memory_copy(dst, a, 4096) == dst);
-    CHECK(memcmp(dst, a, 4096) == 0);
+    CHECK((long)src > 0 && (long)dst > 0);
+    memset(src, 0x6D, 4096);
 
-    CHECK(memory_copy(dst, a, 0) == dst); /* zero length copy */
-    CHECK(memcmp(dst, a, 4096) == 0);
+    CHECK(memory_copy(dst, src, 4096) == dst);
+    CHECK(memcmp(dst, src, 4096) == 0);
+
+    CHECK(memory_copy(dst, src, 0) == dst); /* zero length copy */
+    CHECK(memcmp(dst, src, 4096) == 0);
 
     CHECK(memory_copy(dst, "12345", 6) == dst);
     CHECK(dst[0] == '1' && dst[4] == '5' && dst[5] == '\0');
+
+    CHECK(memory_free(src, 4096) == 0);
+    CHECK(memory_free(dst, 4096) == 0);
 
     /*
      * memory_move, forward copy (destination below source)
@@ -71,16 +211,12 @@ int main(void)
     CHECK(memory_move(buf, buf + 2, 8) == buf);
     CHECK(memcmp(buf, "2345678989", 10) == 0);
 
-    /*
-     * memory_move, backward copy (destination above source)
-     */
+    /* backward copy (destination above source) */
     memcpy(buf, "0123456789", 11);
     CHECK(memory_move(buf + 2, buf, 8) == buf + 2);
     CHECK(memcmp(buf, "0101234567", 10) == 0);
 
-    /*
-     * memory_move, same address and zero length
-     */
+    /* same address and zero length */
     memcpy(buf, "0123456789", 11);
     CHECK(memory_move(buf, buf, 10) == buf);
     CHECK(memcmp(buf, "0123456789", 10) == 0);
@@ -89,50 +225,57 @@ int main(void)
     CHECK(memcmp(buf, "0123456789", 10) == 0);
 
     /*
-     * memory_realloc, grow
+     * stress: many blocks of different sizes
      */
-    unsigned char *c = memory_alloc(4096);
-    CHECK(c != NULL);
-    memset(c, 0x5A, 4096);
+    enum { N = 512 };
+    static void *blocks[N];
+    static size_t sizes[N];
 
-    unsigned char *grown = memory_realloc(c, 4096, 8192);
-    CHECK(grown != NULL);
-    CHECK((long)grown > 0);
-    CHECK(grown[0] == 0x5A);              /* old contents are kept */
-    CHECK(grown[4095] == 0x5A);
-    CHECK(grown[4096] == 0);              /* the new area is zero filled */
-    CHECK(grown[8191] == 0);
-    grown[8191] = 0x5B;
+    for (int i = 0; i < N; i++) {
+        sizes[i] = (size_t)((i * 53) % 300) + 1;
+        blocks[i] = memory_alloc(sizes[i]);
+        CHECK((long)blocks[i] > 0);
+        CHECK(aligned32(blocks[i]));
+        memset(blocks[i], i & 0xFF, sizes[i]);
+    }
+    for (int i = 0; i < N; i++) {
+        unsigned char *p2 = blocks[i];
+        int ok = 1;
+        for (size_t j = 0; j < sizes[i]; j++)
+            if (p2[j] != (unsigned char)(i & 0xFF))
+                ok = 0;
+        CHECK(ok);
+        CHECK(memory_free(blocks[i], sizes[i]) == 0);
+    }
+
+    /* a second pass reuses the freed blocks */
+    for (int i = 0; i < N; i++) {
+        blocks[i] = memory_alloc(sizes[i]);
+        CHECK((long)blocks[i] > 0);
+        CHECK(aligned32(blocks[i]));
+    }
+    for (int i = 0; i < N; i++)
+        CHECK(memory_free(blocks[i], sizes[i]) == 0);
 
     /*
-     * memory_realloc, shrink
+     * stress: repeated realloc growth keeps the payload
      */
-    unsigned char *shrunk = memory_realloc(grown, 8192, 4096);
-    CHECK(shrunk != NULL);
-    CHECK((long)shrunk > 0);
-    CHECK(shrunk[0] == 0x5A);
-    CHECK(shrunk[4095] == 0x5A);
+    size_t cap = 16;
+    unsigned char *grow = memory_alloc(cap);
+    CHECK((long)grow > 0);
+    memset(grow, 0x77, cap);
 
-    /*
-     * memory_realloc, rejected arguments
-     */
-    CHECK((long)memory_realloc(shrunk + 1, 4096, 4096) < 0); /* unaligned */
-    CHECK((long)memory_realloc(shrunk, 4096, 0) < 0);        /* zero size */
-
-    /*
-     * memory_free
-     */
-    CHECK(memory_free(shrunk, 4096) == 0);
-    CHECK(memory_free(a, 4096) == 0);
-    CHECK(memory_free(b, 4096) == 0);
-    CHECK(memory_free(dst, 4096) == 0);
-
-    unsigned char *d = memory_alloc(4096);
-    CHECK(d != NULL);
-    CHECK(memory_free(d + 1, 4096) < 0);  /* unaligned address */
-    CHECK(memory_free(d, 4096) == 0);
-
-    CHECK(memory_free(NULL, 0) < 0);      /* zero length munmap */
+    for (int i = 0; i < 12; i++) {
+        size_t next_cap = cap * 2;
+        grow = memory_realloc(grow, cap, next_cap);
+        CHECK((long)grow > 0);
+        CHECK(aligned32(grow));
+        for (size_t j = 0; j < cap; j++)
+            CHECK(grow[j] == 0x77);
+        memset(grow + cap, 0x77, next_cap - cap);
+        cap = next_cap;
+    }
+    CHECK(memory_free(grow, cap) == 0);
 
     if (failures == 0) {
         printf("libmemory: all tests passed\n");

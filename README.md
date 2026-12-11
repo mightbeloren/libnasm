@@ -30,19 +30,25 @@ The test programs are in `tests/libmemory.c`, `tests/libstring.c`, `tests/libvec
 
 ## Calling convention
 
-All functions use the System V AMD64 convention: arguments in `rdi`, `rsi`, `rdx`, `rcx` (in that order) and the result in `rax`. No other register is preserved, so save what you need around a call. Negative return values come from the kernel (mmap, mremap, munmap) and mean failure, the value is `-errno`.
+All functions use the System V AMD64 convention: arguments in `rdi`, `rsi`, `rdx`, `rcx` (in that order) and the result in `rax`. No other register is preserved, so save what you need around a call. A negative return value means failure.
 
 ## libmemory.asm
 
+The allocator keeps a user space heap so that most calls do not enter the kernel. Memory comes from 1 MiB regions mapped with `mmap`, which are carved into 32 byte aligned blocks. Each block has a 32 byte header (magic, capacity, next free block, state) and the pointer returned to the caller points just past it.
+
+Free blocks are kept in size-class lists. Sizes up to 4096 bytes round up to a multiple of 32 (128 classes); larger sizes round up to the next power of two (one class each). Allocating and freeing are a single list pop or push, so their cost does not grow with the number of blocks in the heap. When a class is empty the block is carved from the current region.
+
+A block that is the last one carved from a region is given straight back to that region when freed, and `memory_realloc` grows such a block in place without copying. Other growth allocates a new block, copies the payload and frees the old one. A freshly mapped region is zero filled; a block taken from a free list still holds its old contents. Blocks are not merged, regions are never returned to the kernel, and the allocator is not thread safe.
+
 | Function | Arguments | Returns | Description |
 |---|---|---|---|
-| `memory_alloc` | `rdi` = bytes to allocate | address of new memory, or negative errno | Anonymous read/write mapping via `mmap`. Memory is zero filled. |
-| `memory_realloc` | `rdi` = old address, `rsi` = old size, `rdx` = new size | new address, or negative errno | Resizes a mapping via `mremap` with `MREMAP_MAYMOVE`, so the address can change. |
-| `memory_free` | `rdi` = address, `rsi` = length in bytes | 0, or negative errno | Unmaps memory with `munmap`. |
+| `memory_alloc` | `rdi` = bytes to allocate | pointer, or -1 | Rounds the size to a class, pops a block from that class or carves one from the current region, and maps a new region when needed. |
+| `memory_realloc` | `rdi` = pointer, `rsi` = old size (ignored), `rdx` = new size | pointer, or -1 | Returns the same block when it is already large enough. Grows the last carved block in place, otherwise allocates a new block, copies the old payload and frees the old block. A 0 pointer allocates, a 0 size frees. |
+| `memory_free` | `rdi` = pointer, `rsi` = size (ignored) | 0, or -1 | Checks the block header. The last carved block is returned to its region, any other block is pushed onto its size class. A 0 pointer is a no-op. Double and unaligned frees return -1. |
 | `memory_copy` | `rdi` = destination, `rsi` = source, `rdx` = bytes | destination address | Forward `rep movsb` copy. Source and destination must not overlap. |
 | `memory_move` | `rdi` = destination, `rsi` = source, `rdx` = bytes | destination address | Copy that handles overlap, like `memmove`. Uses a backward copy when the destination is above the source. |
 
-System call numbers used: `mmap` = 9, `munmap` = 11, `mremap` = 25.
+The raw syscall helpers `memory_sys_alloc`, `memory_sys_realloc` and `memory_sys_free` are local to the file and are the only code that calls the kernel (`mmap` = 9, `mremap` = 25, `munmap` = 11). Only `mmap` is used by the current allocator.
 
 ## libstring.asm
 
