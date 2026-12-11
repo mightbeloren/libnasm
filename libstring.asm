@@ -215,37 +215,22 @@ string_insert:                         ; user must set rdi (source string struct
         ret
 
 .insufficient:
-        mov r9, [rdi+16]               ; move source string capacity into r9
-        add r9, r9                     ; double capacity
-        jc .failed                     ; overflow check
-
-        cmp r9, r8                     ; compare required length with double capacity
-        cmovb r9, r8                   ; load r8 to r9 if r9 is less than r8
-
         push rdi
         push rsi
         push rdx
         push rcx
-        push r9
-
-        mov rsi, [rdi+16]              ; move original capacity into rsi
-        mov rdi, [rdi]                 ; move source string buffer into rdi
-        mov rdx, r9                    ; move new capacity into rdx
-
-        call memory_realloc wrt ..plt
-
-        pop r9
+        sub rsp, 8
+        mov rsi, r8                    ; reserve room for the final length
+        call string_reserve
+        add rsp, 8
         pop rcx
         pop rdx
         pop rsi
         pop rdi
 
-        test rax, rax                  ; check realloc succeeded
-        js .failed
-
-        mov [rdi], rax                 ; move new reallocated address into source string buffer
-        mov [rdi+16], r9               ; update source string capacity with new capacity
-        jmp .insert                    ; go to insert label to move and copy the substring
+        test rax, rax
+        jnz .failed
+        jmp .insert
 
 .failed:
         mov rax, -1
@@ -404,29 +389,11 @@ string_clone:                          ; user must set rdi to source string stru
         test rdi, rdi
         jz .failed
 
-        push rdi                       ; save the source string structure address
-        call string_init               ; allocate the new string structure and buffer
-        pop rdi                        ; restore the source string structure address
-        test rax, rax
-        js .failed                     ; jump to failed if string_init returned an error
-
-        mov rsi, [rdi]                 ; source string buffer
-        mov rdx, [rdi+8]               ; source string length
-        mov rdi, rax                   ; destination string structure address
-        push rax
-        call string_append             ; copy the source bytes into the new string
-        cmp rax, 0
-        pop rax                        ; restore new string structure address
-        jne .failed_append
-        ret                            ; return the new string structure address
-
-.failed_append:
-        mov rdi, rax                   ; free the partially built string
-        sub rsp, 8
-        call string_destroy
-        add rsp, 8
+        mov rsi, [rdi+8]               ; source string length
+        mov rdi, [rdi]                 ; source string buffer
+        jmp string_from_bytes
 .failed:
-        mov rax, -1                    ; allocation or copy failed
+        mov rax, -1
         ret
 
         global string_to_upper:function
@@ -519,4 +486,203 @@ string_capacity:                       ; user must set rdi to string struct addr
 
 .failed:
         mov rax, -1                    ; set rax to -1 if user did not set rdi to struct address
+        ret
+
+        global string_from_bytes:function
+string_from_bytes:                     ; rdi = buffer, rsi = byte count, returns a new string or -1
+        test rsi, rsi
+        js .failed                     ; capacity must fit in a signed return value
+        jz .allocate                   ; an empty input does not need a source buffer
+        test rdi, rdi
+        jz .failed
+.allocate:
+        push rdi                       ; save source buffer and length across allocation
+        push rsi
+        sub rsp, 8
+        call string_init
+        add rsp, 8
+        pop rdx
+        pop rsi
+        test rax, rax
+        js .failed
+
+        test rdx, rdx
+        jz .done
+        mov rdi, rax
+        push rax                       ; keep the new string for return or cleanup
+        call string_append
+        pop rdi
+        test rax, rax
+        jnz .cleanup
+        mov rax, rdi
+.done:
+        ret
+.cleanup:
+        sub rsp, 8
+        call string_destroy            ; free the partially built string
+        add rsp, 8
+.failed:
+        mov rax, -1
+        ret
+
+        global string_data:function
+string_data:                           ; rdi = string struct, returns a borrowed buffer or NULL
+        xor eax, eax
+        test rdi, rdi
+        jz .done
+        mov rax, [rdi]                 ; buffer is not guaranteed to be NUL-terminated
+.done:
+        ret
+
+        global string_reserve:function
+string_reserve:                        ; rdi = string struct, rsi = minimum capacity, returns 0 or -1
+        test rdi, rdi
+        jz .failed
+        test rsi, rsi
+        js .failed                     ; capacity must fit in a signed return value
+        mov r8, [rdi+16]
+        cmp rsi, r8
+        jbe .done                      ; keep the buffer when capacity is already sufficient
+
+        mov rdx, r8
+        add rdx, rdx                   ; grow geometrically unless doubling exceeds the signed limit
+        jo .use_minimum
+        cmp rdx, rsi
+        jae .grow
+.use_minimum:
+        mov rdx, rsi
+.grow:
+        push rdi
+        push rdx
+        sub rsp, 8
+        mov rsi, r8                    ; old capacity
+        mov rdi, [rdi]                 ; old buffer
+        call memory_realloc wrt ..plt
+        add rsp, 8
+        pop rdx
+        pop rdi
+        test rax, rax
+        js .failed                     ; leave the struct unchanged if allocation fails
+        mov [rdi], rax
+        mov [rdi+16], rdx
+.done:
+        xor eax, eax
+        ret
+.failed:
+        mov rax, -1
+        ret
+
+        global string_starts_with:function
+string_starts_with:                    ; rdi = string struct, rsi = prefix buffer, rdx = byte count
+        xor r8d, r8d                   ; a prefix starts at offset zero
+        jmp string_ends_with.check
+
+        global string_ends_with:function
+string_ends_with:                      ; rdi = string struct, rsi = suffix buffer, rdx = byte count
+        mov r8d, 1                     ; a suffix starts at length minus byte count
+.check:
+        test rdi, rdi
+        jz .failed
+        test rsi, rsi
+        jz .failed
+        mov rax, [rdi+8]
+        sub rax, rdx
+        jb .mismatch                   ; pattern is longer than the string
+        test rdx, rdx
+        jz .match                      ; an empty pattern matches either boundary
+
+        test r8d, r8d
+        cmovz rax, r8                  ; use offset zero for a prefix
+        mov rdi, [rdi]
+        add rdi, rax
+        mov rcx, rdx
+        cld
+        repe cmpsb
+        jne .mismatch
+.match:
+        mov eax, 1
+        ret
+.mismatch:
+        xor eax, eax
+        ret
+.failed:
+        mov rax, -1
+        ret
+
+        global string_substr:function
+string_substr:                         ; rdi = string struct, rsi = offset, rdx = count, returns a new string or -1
+        test rdi, rdi
+        jz .failed
+        mov rax, [rdi+8]
+        sub rax, rsi
+        jb .failed                     ; offset is past the end
+        cmp rdx, rax
+        ja .failed                     ; count exceeds the bytes remaining at offset
+        add rsi, [rdi]
+        mov rdi, rsi
+        mov rsi, rdx
+        jmp string_from_bytes
+.failed:
+        mov rax, -1
+        ret
+
+        global string_rfind:function
+string_rfind:                          ; rdi = string struct, rsi = needle buffer, rdx = byte count
+        test rdi, rdi
+        jz .failed
+        test rsi, rsi
+        jz .failed
+        mov rax, [rdi+8]
+        sub rax, rdx                   ; start at the last possible match, or length for an empty needle
+        jb .failed
+        test rdx, rdx
+        jz .found
+
+        mov r8, [rdi]
+        mov r9, rsi
+        cld                            ; scan candidate offsets backwards, comparing each one forwards
+.loop:
+        lea rdi, [r8+rax]
+        mov rsi, r9
+        mov rcx, rdx
+        repe cmpsb
+        je .found
+        sub rax, 1
+        jnc .loop
+.failed:
+        mov rax, -1
+.found:
+        ret
+
+        global string_compare_lex:function
+string_compare_lex:                    ; rdi and rsi = string structs, returns -1, 0, 1, or -2 for NULL
+        test rdi, rdi
+        jz .failed
+        test rsi, rsi
+        jz .failed
+        mov r8, [rdi+8]
+        mov r9, [rsi+8]
+        mov rcx, r8
+        cmp r8, r9
+        cmova rcx, r9                  ; compare only the common-length prefix
+        test rcx, rcx
+        jz .lengths
+        mov rax, [rdi]                 ; cmpsb subtracts [rdi] from [rsi]
+        mov rdi, [rsi]
+        mov rsi, rax
+        cld
+        repe cmpsb
+        jne .order                     ; flags order the first differing bytes as unsigned values
+.lengths:
+        cmp r8, r9                     ; equal prefix: the shorter string sorts first
+.order:
+        jb .less
+        seta al
+        movzx eax, al
+        ret
+.less:
+        mov rax, -1
+        ret
+.failed:
+        mov rax, -2
         ret

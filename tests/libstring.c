@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct {
     char *data;
@@ -27,6 +28,14 @@ long string_to_lower(str_t *s);
 long string_append(str_t *s, const char *buf, size_t len);
 long string_prepend(str_t *s, const char *buf, size_t len);
 str_t *string_clone(str_t *s);
+str_t *string_from_bytes(const char *buf, size_t len);
+const char *string_data(str_t *s);
+long string_reserve(str_t *s, size_t min_capacity);
+long string_starts_with(str_t *s, const char *buf, size_t len);
+long string_ends_with(str_t *s, const char *buf, size_t len);
+str_t *string_substr(str_t *s, size_t offset, size_t len);
+long string_rfind(str_t *s, const char *needle, size_t len);
+long string_compare_lex(str_t *a, str_t *b);
 
 static int failures;
 
@@ -60,8 +69,119 @@ static int is(str_t *s, const char *text)
     } \
 } while (0)
 
+static void test_byte_string_helpers(void)
+{
+    char bytes[] = "a\0a\0a";
+    char large[9000];
+    memset(large, 'x', sizeof large);
+    str_t *s = string_from_bytes(bytes, sizeof bytes - 1);
+    str_t *big = string_from_bytes(large, sizeof large);
+    str_t *empty = string_from_bytes(NULL, 0);
+    CHECK((intptr_t)s > 0);
+    CHECK((intptr_t)big > 0);
+    CHECK((intptr_t)empty > 0);
+    if ((intptr_t)s > 0) {
+        bytes[0] = 'z';                 /* constructor owns a copy */
+        CHECK(string_length(s) == 5);
+        CHECK(string_data(s) == s->data);
+        CHECK(memcmp(string_data(s), "a\0a\0a", 5) == 0);
+
+        const char *borrowed = string_data(s);
+        long capacity = string_capacity(s);
+        CHECK(string_reserve(s, capacity) == 0);
+        CHECK(string_reserve(s, 0) == 0);
+        CHECK(string_data(s) == borrowed);
+        CHECK(string_capacity(s) == capacity);
+        CHECK(string_reserve(s, SIZE_MAX) == -1);
+        CHECK(string_data(s) == borrowed);
+        CHECK(string_capacity(s) == capacity);
+        CHECK(string_reserve(s, 10000) == 0);
+        CHECK(string_capacity(s) >= 10000);
+        CHECK(string_length(s) == 5);
+        CHECK(memcmp(string_data(s), "a\0a\0a", 5) == 0);
+
+        CHECK(string_starts_with(s, "a\0", 2) == 1);
+        CHECK(string_ends_with(s, "\0a", 2) == 1);
+        CHECK(string_starts_with(s, "\0a", 2) == 0);
+        CHECK(string_ends_with(s, "a\0", 2) == 0);
+        CHECK(string_starts_with(s, "abcdef", 6) == 0);
+        CHECK(string_ends_with(s, "abcdef", 6) == 0);
+        CHECK(string_starts_with(s, "", 0) == 1);
+        CHECK(string_ends_with(s, "", 0) == 1);
+        CHECK(string_starts_with(s, NULL, 0) == -1);
+        CHECK(string_ends_with(s, NULL, 0) == -1);
+
+        CHECK(string_rfind(s, "a\0a", 3) == 2); /* overlapping matches */
+        CHECK(string_rfind(s, "a\0a\0a", 5) == 0);
+        CHECK(string_rfind(s, "a", 1) == 4);
+        CHECK(string_rfind(s, "", 0) == 5);
+        CHECK(string_rfind(s, "z", 1) == -1);
+        CHECK(string_rfind(s, "abcdef", 6) == -1);
+        CHECK(string_rfind(s, NULL, 0) == -1);
+
+        str_t *part = string_substr(s, 1, 3);
+        str_t *end = string_substr(s, 5, 0);
+        str_t *prefix = string_substr(s, 0, 2);
+        CHECK((intptr_t)part > 0);
+        CHECK((intptr_t)end > 0);
+        CHECK((intptr_t)prefix > 0);
+        if ((intptr_t)part > 0) {
+            CHECK(string_data(part) != string_data(s) + 1);
+            CHECK(string_length(part) == 3);
+            CHECK(memcmp(string_data(part), "\0a\0", 3) == 0);
+            CHECK(string_compare_lex(part, s) == -1);
+            CHECK(string_compare_lex(s, part) == 1);
+            string_destroy(part);
+        }
+        if ((intptr_t)end > 0) {
+            CHECK(string_length(end) == 0);
+            CHECK(string_compare_lex(end, s) == -1);
+            string_destroy(end);
+        }
+        if ((intptr_t)prefix > 0) {
+            CHECK(string_compare_lex(prefix, s) == -1);
+            CHECK(string_compare_lex(s, prefix) == 1);
+            string_destroy(prefix);
+        }
+        CHECK((intptr_t)string_substr(s, 6, 0) == -1);
+        CHECK((intptr_t)string_substr(s, 1, SIZE_MAX) == -1);
+        CHECK((intptr_t)string_substr(s, SIZE_MAX, 1) == -1);
+        CHECK(string_compare_lex(s, s) == 0);
+        CHECK(string_compare_lex(s, NULL) == -2);
+        str_t *high = string_from_bytes("\xff", 1);
+        CHECK((intptr_t)high > 0);
+        if ((intptr_t)high > 0) {
+            CHECK(string_compare_lex(high, s) == 1); /* unsigned byte order */
+            string_destroy(high);
+        }
+        string_destroy(s);
+    }
+    if ((intptr_t)big > 0) {
+        CHECK(string_length(big) == (long)sizeof large);
+        CHECK(memcmp(string_data(big), large, sizeof large) == 0);
+        string_destroy(big);
+    }
+    if ((intptr_t)empty > 0) {
+        CHECK(string_length(empty) == 0);
+        CHECK(string_compare_lex(empty, empty) == 0);
+        CHECK(string_rfind(empty, "", 0) == 0);
+        CHECK(string_rfind(empty, "a", 1) == -1);
+        string_destroy(empty);
+    }
+    CHECK((intptr_t)string_from_bytes(NULL, 1) == -1);
+    CHECK((intptr_t)string_from_bytes("a", SIZE_MAX) == -1);
+    CHECK(string_data(NULL) == NULL);
+    CHECK(string_reserve(NULL, 0) == -1);
+    CHECK(string_starts_with(NULL, "a", 1) == -1);
+    CHECK(string_ends_with(NULL, "a", 1) == -1);
+    CHECK((intptr_t)string_substr(NULL, 0, 0) == -1);
+    CHECK(string_rfind(NULL, "a", 1) == -1);
+    CHECK(string_compare_lex(NULL, NULL) == -2);
+}
+
 int main(void)
 {
+    test_byte_string_helpers();
     /*
      * string_init, string_length, string_capacity, string_at
      */

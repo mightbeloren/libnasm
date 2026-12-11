@@ -81,6 +81,16 @@ All functions that take a "struct" argument expect a pointer to this structure i
 | `string_prepend` | `rdi` = struct, `rsi` = buffer, `rdx` = length | 0 on success, -1 on failure | Inserts the buffer at index 0. |
 | `string_concat` | `rdi` = destination struct, `rsi` = source struct | 0 on success, -1 on failure | Appends the whole source string to the destination. Fails if both arguments are the same address. |
 | `string_clone` | `rdi` = struct | new struct address, or -1 on failure | Creates a new string with the same contents. The caller must destroy the clone with `string_destroy`. |
+| `string_from_bytes` | `rdi` = buffer, `rsi` = byte count | new struct address, or -1 on failure | Copies the input into a new string. A NULL buffer is allowed only for a byte count of 0. |
+| `string_data` | `rdi` = struct | buffer address, or NULL if `rdi` is 0 | Borrows the buffer without copying. Read only `string_length` bytes; there is no NUL-terminator guarantee. |
+| `string_reserve` | `rdi` = struct, `rsi` = minimum capacity | 0 on success, -1 on failure | Grows the buffer if necessary without changing length or contents. A failed request leaves the string unchanged. |
+| `string_starts_with` | `rdi` = struct, `rsi` = prefix buffer, `rdx` = byte count | 1 on match, 0 on mismatch, -1 for NULL arguments | Tests the start of the string. A zero-length pattern with a non-NULL buffer matches. |
+| `string_ends_with` | `rdi` = struct, `rsi` = suffix buffer, `rdx` = byte count | 1 on match, 0 on mismatch, -1 for NULL arguments | Tests the end of the string. A zero-length pattern with a non-NULL buffer matches. |
+| `string_substr` | `rdi` = struct, `rsi` = offset, `rdx` = byte count | new struct address, or -1 on failure | Copies a byte range into a new string. Out-of-range requests fail rather than clamp; a zero-length range at the end is valid. |
+| `string_rfind` | `rdi` = struct, `rsi` = needle buffer, `rdx` = byte count | last matching index, or -1 if not found or either pointer is NULL | Searches from the end. An empty needle with a non-NULL buffer matches at the string length. |
+| `string_compare_lex` | `rdi`, `rsi` = structs | -1 if less, 0 if equal, 1 if greater, -2 for NULL arguments | Compares unsigned bytes in order. If one string is a prefix of the other, the shorter one sorts first. |
+
+Destroy strings returned by `string_from_bytes` and `string_substr` with `string_destroy`. Do not free a pointer returned by `string_data`; reacquire it after any operation that can grow the string. It is invalid after destruction. Do not use a string's borrowed buffer as the source of an insert, append, or prepend into that same string.
 
 `string_insert` can also fail with -1 when the index is past the length, when `rdi` or `rsi` is 0, or when capacity arithmetic overflows.
 
