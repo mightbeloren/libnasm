@@ -7,6 +7,7 @@ Small x86-64 Linux libraries written in NASM, using raw syscalls:
 - `libvector.asm` — a generic growing array for fixed-size elements, built on top of `libmemory.asm`.
 - `libfs.asm` — file, directory, and path helpers.
 - `libio.asm` — byte reads and writes on open file descriptors.
+- `libconvert.asm` — decimal, hexadecimal, and boolean conversion using byte buffers.
 
 ## Build
 
@@ -14,7 +15,7 @@ Small x86-64 Linux libraries written in NASM, using raw syscalls:
 make
 ```
 
-This produces static (`.a`) and shared (`.so`) builds of `libmemory`, `libstring`, `libvector`, `libfs`, and `libio`.
+This produces static (`.a`) and shared (`.so`) builds of `libmemory`, `libstring`, `libvector`, `libfs`, `libio`, and `libconvert`.
 When linking, `libstring` and `libvector` need `libmemory` after them:
 
 ```sh
@@ -27,7 +28,7 @@ gcc main.c -L. -lstring -lvector -lmemory
 make test
 ```
 
-The test programs are in `tests/libmemory.c`, `tests/libmemory_threads.c`, `tests/libstring.c`, `tests/libvector.c` and `tests/libfs.c`. They link against the static libraries and are built into `tests/bin/`. The thread test needs `-pthread`, which the Makefile adds for that target.
+The test programs are in `tests/`. They link against the static libraries and are built into `tests/bin/`. The thread test needs `-pthread`, which the Makefile adds for that target.
 
 ## Calling convention
 
@@ -165,3 +166,22 @@ These functions use caller-owned buffers and file descriptors; they do not alloc
 | `io_write` | `rdi` = fd, `rsi` = buffer, `rdx` = count | count on success, or -1 | Retries `EINTR` and handles partial writes. An error may occur after some bytes have already been written. Normal Linux `SIGPIPE` behavior applies. |
 
 Use `file_open` to keep a file open across calls, or pass an existing descriptor such as `0` (stdin) or `1` (stdout). Both functions handle raw bytes, without adding or looking for a NUL terminator. Zero-byte requests return 0 without touching the descriptor or buffer. I/O errors, including `EAGAIN` on nonblocking descriptors, return -1.
+
+## libconvert.asm
+
+Conversion with caller-owned buffers and no library dependencies.
+
+| Function | Arguments | Returns |
+|---|---|---|
+| `convert_parse_i64` | `rdi` = bytes, `rsi` = length, `rdx` = signed 64-bit result pointer | 0 on success, -1 on failure |
+| `convert_parse_u64` | `rdi` = bytes, `rsi` = length, `rdx` = unsigned 64-bit result pointer | 0 on success, -1 on failure |
+| `convert_format_i64` | `rdi` = signed 64-bit value, `rsi` = output, `rdx` = capacity | bytes written or -1 on failure |
+| `convert_format_u64` | `rdi` = unsigned 64-bit value, `rsi` = output, `rdx` = capacity | bytes written or -1 on failure |
+| `convert_parse_hex_u64` | `rdi` = bytes, `rsi` = length, `rdx` = unsigned 64-bit result pointer | 0 on success, -1 on failure |
+| `convert_format_hex_u64` | `rdi` = unsigned 64-bit value, `rsi` = output, `rdx` = capacity | bytes written or -1 on failure |
+| `convert_parse_bool` | `rdi` = bytes, `rsi` = length, `rdx` = one-byte result pointer | 0 on success, -1 on failure; stores 0 or 1 |
+| `convert_format_bool` | `rdi` = 0 or 1, `rsi` = output, `rdx` = capacity | bytes written or -1 on failure |
+
+Parsing consumes the entire input. Decimal parsing requires at least one digit and accepts leading zeros; only signed decimal accepts a leading `+` or `-`. Hexadecimal accepts either case and an optional `0x` or `0X` prefix followed by at least one digit. Boolean parsing accepts exactly `true`, `false`, `1`, or `0`. Whitespace, embedded NULs, and overflow are rejected. The result is unchanged on failure.
+
+Formatting emits decimal text, lowercase hexadecimal without a prefix, or `true` / `false`. No NUL terminator is written. A 20-byte buffer fits every supported value; smaller buffers work if the result fits. An insufficient buffer is left unchanged. Pass the returned length to `io_write` or `string_from_bytes`, and use `string_data` and `string_length` to parse a `libstring` value.

@@ -3,7 +3,7 @@ NASMFLAGS = -f elf64 -w+all -w-reloc-rel-dword -Werror -g -F dwarf
 
 .PHONY: all clean test
 
-all: libmemory.a libmemory.so libstring.a libstring.so libvector.a libvector.so libfs.a libfs.so libio.a libio.so
+all: libmemory.a libmemory.so libstring.a libstring.so libvector.a libvector.so libfs.a libfs.so libio.a libio.so libconvert.a libconvert.so
 
 %.o: %.asm
 	$(NASM) $(NASMFLAGS) $< -o $@
@@ -38,16 +38,23 @@ libio.a: libio.o
 libio.so: libio.o
 	ld -shared -o $@ $<
 
+libconvert.a: libconvert.o
+	ar rcs $@ $<
+
+libconvert.so: libconvert.o
+	ld -shared -o $@ $<
+
 CC = gcc
 CFLAGS = -Wall -Wextra -O2
 
-test: tests/bin/libmemory tests/bin/libmemory_threads tests/bin/libstring tests/bin/libvector tests/bin/libfs tests/bin/libio
+test: tests/bin/libmemory tests/bin/libmemory_threads tests/bin/libstring tests/bin/libvector tests/bin/libfs tests/bin/libio tests/bin/libconvert
 	./tests/bin/libmemory
 	./tests/bin/libmemory_threads
 	./tests/bin/libstring
 	./tests/bin/libvector
 	./tests/bin/libfs
 	./tests/bin/libio
+	./tests/bin/libconvert
 
 tests/bin:
 	mkdir -p tests/bin
@@ -69,6 +76,9 @@ tests/bin/libfs: tests/libfs.c libfs.a | tests/bin
 
 tests/bin/libio: tests/libio.c libio.a libfs.a | tests/bin
 	$(CC) $(CFLAGS) $< libio.a libfs.a -o $@
+
+tests/bin/libconvert: tests/libconvert.c libconvert.a | tests/bin
+	$(CC) $(CFLAGS) $< libconvert.a -o $@
 
 clean:
 	rm -f *.o *.a *.so
