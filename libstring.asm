@@ -18,7 +18,7 @@ string_length:                         ; user must set struct address in rdi
         mov rax, -1                    ; set rax to -1 if user did not set rdi to struct address
         ret                            ; return
         global string_init:function
-string_init:                           ; initialize the string structure with capacity 1024 and length 0 and pointer with allocated memory
+string_init:                           ; initialize the string structure with capacity 4096 and length 0 and pointer with allocated memory
         mov rdi, 24
         sub rsp, 8
         call memory_alloc wrt ..plt
@@ -27,15 +27,15 @@ string_init:                           ; initialize the string structure with ca
         jl .failed_struct_alloc        ; struct allocation failed
 
         push rax                       ; save structure address
-        mov rdi, 1024                  ; move 1024 bytes into rdi to allocate for actual string data
-        call memory_alloc wrt ..plt    ; call memory_alloc to initialize 1024 bytes of memory
+        mov rdi, 4096                  ; move 4096 bytes into rdi to allocate for actual string data
+        call memory_alloc wrt ..plt    ; call memory_alloc to initialize 4096 bytes of memory
         cmp rax, 0                     ; compare whether the function returned a negative error
         jl .failed_string_alloc        ; string data allocation failed
 
         pop rdi                        ; restore structure address
         mov [rdi+0], rax               ; store the returned address in the first field of string
         mov qword [rdi+8], 0           ; set second field of string to 0 (length)
-        mov qword [rdi+16], 1024       ; set third field of string to 1024 (capacity)
+        mov qword [rdi+16], 4096       ; set third field of string to 4096 (capacity)
         mov rax, rdi
         ret
 .failed_struct_alloc:

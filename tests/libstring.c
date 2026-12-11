@@ -69,7 +69,7 @@ int main(void)
     CHECK(s != NULL);
     CHECK(s->data != NULL);
     CHECK(string_length(s) == 0);
-    CHECK(string_capacity(s) == 1024);
+    CHECK(string_capacity(s) == 4096);
     CHECK(string_at(s, 0) == -1);          /* empty string */
 
     CHECK(string_length(NULL) == -1);
@@ -124,18 +124,18 @@ int main(void)
     string_destroy(s);
 
     /*
-     * growth past the initial 1024 byte capacity
+     * growth past the initial 4096 byte capacity
      */
     s = string_init();
-    for (int i = 0; i < 2000; i++)
+    for (int i = 0; i < 5000; i++)
         CHECK(string_append(s, "a", 1) == 0);
 
-    CHECK(string_length(s) == 2000);
-    CHECK(string_capacity(s) > 1024);
-    for (int i = 0; i < 2000; i++)
+    CHECK(string_length(s) == 5000);
+    CHECK(string_capacity(s) >= 8192);
+    for (int i = 0; i < 5000; i++)
         CHECK(s->data[i] == 'a');
     CHECK(string_insert(s, "middle", 6, 1000) == 0);
-    CHECK(string_length(s) == 2006);
+    CHECK(string_length(s) == 5006);
     CHECK(memcmp(s->data + 1000, "middle", 6) == 0);
     string_destroy(s);
 
@@ -204,7 +204,7 @@ int main(void)
     CHECK(string_clear(s) == 0);
     CHECK(string_length(s) == 0);
     CHECK(string_at(s, 0) == -1);
-    CHECK(string_capacity(s) == 1024);    /* capacity is kept */
+    CHECK(string_capacity(s) == 4096);    /* capacity is kept */
 
     CHECK(string_append(s, "xy", 2) == 0);
     CHECK_STR(s, "xy");

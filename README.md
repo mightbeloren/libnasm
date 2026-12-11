@@ -1,10 +1,11 @@
 # libnasm
 
-Small x86-64 Linux libraries written in NASM, using raw syscalls. There are three files:
+Small x86-64 Linux libraries written in NASM, using raw syscalls. There are four files:
 
 - `libmemory.asm` — allocation, reallocation and raw memory copy/move.
 - `libstring.asm` — a growing string type built on top of `libmemory.asm`.
 - `libvector.asm` — a generic growing array for fixed-size elements, built on top of `libmemory.asm`.
+- `libfs.asm` — file helpers using raw file syscalls.
 
 ## Build
 
@@ -12,7 +13,7 @@ Small x86-64 Linux libraries written in NASM, using raw syscalls. There are thre
 make
 ```
 
-This produces `libmemory.a`, `libmemory.so`, `libstring.a`, `libstring.so`, `libvector.a` and `libvector.so`.
+This produces `libmemory.a`, `libmemory.so`, `libstring.a`, `libstring.so`, `libvector.a`, `libvector.so`, `libfs.a` and `libfs.so`.
 When linking, `libstring` and `libvector` need `libmemory` after them:
 
 ```sh
@@ -25,7 +26,7 @@ gcc main.c -L. -lstring -lvector -lmemory
 make test
 ```
 
-The test programs are in `tests/libmemory.c`, `tests/libstring.c` and `tests/libvector.c`. They link against the static libraries and are built into `tests/bin/`.
+The test programs are in `tests/libmemory.c`, `tests/libstring.c`, `tests/libvector.c` and `tests/libfs.c`. They link against the static libraries and are built into `tests/bin/`.
 
 ## Calling convention
 
@@ -57,7 +58,7 @@ All functions that take a "struct" argument expect a pointer to this structure i
 
 | Function | Arguments | Returns | Description |
 |---|---|---|---|
-| `string_init` | none | struct address, or negative errno | Allocates the 24 byte struct and a 1024 byte buffer. Length 0, capacity 1024. |
+| `string_init` | none | struct address, or negative errno | Allocates the 24 byte struct and a 4096 byte buffer. Length 0, capacity 4096. |
 | `string_length` | `rdi` = struct | length, or -1 if `rdi` is 0 | Returns the length field. |
 | `string_capacity` | `rdi` = struct | capacity, or -1 if `rdi` is 0 | Returns the capacity field. |
 | `string_at` | `rdi` = struct, `rsi` = index | byte value 0-255, or -1 if `rdi` is 0 or the index is past the length | Returns one byte without changing the string. |
@@ -106,3 +107,18 @@ The vector is a 32 byte structure:
 | `vector_reserve` | `rdi` = struct, `rsi` = minimum capacity | 0 on success, -1 on failure | Grows the buffer to at least `rsi` elements. Does nothing if the capacity is already enough. |
 
 `vector_insert` accepts an index equal to the length (append). These functions return -1 when the struct pointer is 0, and `vector_insert`, `vector_push` and `vector_set` also return -1 when the element pointer is 0. `vector_insert` and `vector_remove` return -1 when an index or count is out of bounds.
+
+## libfs.asm
+
+File helpers using raw syscalls. Paths are ordinary NUL terminated strings. No buffers are allocated by these functions; the caller passes the buffer for reads and writes.
+
+| Function | Arguments | Returns | Description |
+|---|---|---|---|
+| `file_exists` | `rdi` = path | 0 if the path exists, -1 if not | `stat` on the path, so symlinks are followed. |
+| `file_size` | `rdi` = path | file size in bytes, or -1 | `stat` on the path and returns `st_size`. |
+| `file_delete` | `rdi` = path | 0 on success, -1 on failure | `unlink` on the path. |
+| `file_read` | `rdi` = path, `rsi` = buffer, `rdx` = max bytes | bytes read, 0 at end of file or when `rdx` is 0, -1 on failure | Opens read only, reads until the buffer is full or the file ends, then closes. The data is not NUL terminated. |
+| `file_write` | `rdi` = path, `rsi` = buffer, `rdx` = bytes | bytes written, or -1 on failure | Opens with `O_WRONLY \| O_CREAT \| O_TRUNC`, so an existing file is truncated. A zero length write still creates or truncates the file. |
+| `file_append` | `rdi` = path, `rsi` = buffer, `rdx` = bytes | bytes written, or -1 on failure | Opens with `O_WRONLY \| O_CREAT \| O_APPEND`, so the data is added at the end and the file is created if needed. |
+
+System call numbers used: `read` = 0, `write` = 1, `open` = 2, `close` = 3, `stat` = 4, `unlink` = 87. `file_copy` and `file_move` are declared but not implemented yet.

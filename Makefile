@@ -3,7 +3,7 @@ NASMFLAGS = -f elf64 -w+all -w-reloc-rel-dword -Werror -g -F dwarf
 
 .PHONY: all clean test
 
-all: libmemory.a libmemory.so libstring.a libstring.so libvector.a libvector.so
+all: libmemory.a libmemory.so libstring.a libstring.so libvector.a libvector.so libfs.a libfs.so
 
 %.o: %.asm
 	$(NASM) $(NASMFLAGS) $< -o $@
@@ -26,13 +26,20 @@ libvector.a: libvector.o
 libvector.so: libvector.o libmemory.so
 	ld -shared -o $@ libvector.o -L. -lmemory
 
+libfs.a: libfs.o
+	ar rcs $@ $<
+
+libfs.so: libfs.o
+	ld -shared -o $@ $<
+
 CC = gcc
 CFLAGS = -Wall -Wextra -O2
 
-test: tests/bin/libmemory tests/bin/libstring tests/bin/libvector
+test: tests/bin/libmemory tests/bin/libstring tests/bin/libvector tests/bin/libfs
 	./tests/bin/libmemory
 	./tests/bin/libstring
 	./tests/bin/libvector
+	./tests/bin/libfs
 
 tests/bin:
 	mkdir -p tests/bin
@@ -45,6 +52,9 @@ tests/bin/libstring: tests/libstring.c libstring.a libmemory.a | tests/bin
 
 tests/bin/libvector: tests/libvector.c libvector.a libmemory.a | tests/bin
 	$(CC) $(CFLAGS) $< libvector.a libmemory.a -o $@
+
+tests/bin/libfs: tests/libfs.c libfs.a | tests/bin
+	$(CC) $(CFLAGS) $< libfs.a -o $@
 
 clean:
 	rm -f *.o *.a *.so
