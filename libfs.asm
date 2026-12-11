@@ -1,6 +1,25 @@
 ; file helpers using raw Linux file syscalls, no libc needed
 
 section .text
+        global file_open:function
+file_open:                             ; rdi = path, rsi = Linux open flags, rdx = creation mode
+        test rdi, rdi
+        jz fs_failed
+        or esi, 0x80000                ; O_CLOEXEC: do not leak the descriptor across exec
+.retry:
+        mov eax, 2                     ; open syscall, returns the descriptor on success
+        syscall
+        cmp rax, -4
+        je .retry
+        test rax, rax
+        js fs_failed
+        ret
+
+        global file_close:function
+file_close:                            ; rdi = file descriptor, returns 0 or -1
+        mov eax, 3                     ; Linux close must not be retried, even on EINTR
+        jmp fs_status_syscall
+
         global file_exists:function
 file_exists:                           ; user must set rdi to filepath, returns 0 if the path exists and -1 otherwise
         test rdi, rdi

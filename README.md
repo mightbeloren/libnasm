@@ -1,11 +1,12 @@
 # libnasm
 
-Small x86-64 Linux libraries written in NASM, using raw syscalls. There are four files:
+Small x86-64 Linux libraries written in NASM, using raw syscalls:
 
 - `libmemory.asm` — allocation, reallocation and raw memory copy/move.
 - `libstring.asm` — a growing string type built on top of `libmemory.asm`.
 - `libvector.asm` — a generic growing array for fixed-size elements, built on top of `libmemory.asm`.
-- `libfs.asm` — file helpers using raw file syscalls.
+- `libfs.asm` — file, directory, and path helpers.
+- `libio.asm` — byte reads and writes on open file descriptors.
 
 ## Build
 
@@ -13,7 +14,7 @@ Small x86-64 Linux libraries written in NASM, using raw syscalls. There are four
 make
 ```
 
-This produces `libmemory.a`, `libmemory.so`, `libstring.a`, `libstring.so`, `libvector.a`, `libvector.so`, `libfs.a` and `libfs.so`.
+This produces static (`.a`) and shared (`.so`) builds of `libmemory`, `libstring`, `libvector`, `libfs`, and `libio`.
 When linking, `libstring` and `libvector` need `libmemory` after them:
 
 ```sh
@@ -130,6 +131,8 @@ File helpers using raw syscalls. Paths are ordinary NUL terminated strings. No b
 
 | Function | Arguments | Returns | Description |
 |---|---|---|---|
+| `file_open` | `rdi` = path, `rsi` = Linux `open` flags, `rdx` = creation mode | open descriptor (0 or greater), or -1 | Adds `O_CLOEXEC`. Use the returned descriptor with `libio`, then release it with `file_close`. Pass mode 0 when the flags don't require a creation mode. |
+| `file_close` | `rdi` = file descriptor | 0 on success, -1 on failure | Closes the descriptor. Do not retry a failed close on Linux: the descriptor may already have been released. |
 | `file_exists` | `rdi` = path | 0 if the path exists, -1 if not | `stat` on the path, so symlinks are followed. |
 | `file_size` | `rdi` = path | file size in bytes, or -1 | `stat` on the path and returns `st_size`. |
 | `file_delete` | `rdi` = path | 0 on success, -1 on failure | `unlink` on the path. |
@@ -151,3 +154,14 @@ File helpers using raw syscalls. Paths are ordinary NUL terminated strings. No b
 For directory iteration, the caller provides a 4112-byte, 8-byte-aligned state buffer and a separate 257-byte entry buffer. Treat the state as opaque. The entry has a Linux `DT_*` byte at offset 0 (`0` means unknown) and a NUL-terminated name at offset 1 (up to 255 bytes plus NUL). The name is relative to the directory. Only inspect the entry after `dir_next` returns 1.
 
 Path helpers are lexical: they do not access the filesystem, resolve symlinks, or simplify `.` and `..`. Inputs are NUL-terminated and must not overlap the output buffer. Capacity includes room for the terminator; the returned length excludes it. Failure leaves the output unchanged.
+
+## libio.asm
+
+These functions use caller-owned buffers and file descriptors; they do not allocate, open, or close anything.
+
+| Function | Arguments | Returns | Description |
+|---|---|---|---|
+| `io_read` | `rdi` = fd, `rsi` = buffer, `rdx` = limit | bytes read, 0 at EOF, or -1 | Retries `EINTR`, then returns after one successful read, which may be short. |
+| `io_write` | `rdi` = fd, `rsi` = buffer, `rdx` = count | count on success, or -1 | Retries `EINTR` and handles partial writes. An error may occur after some bytes have already been written. Normal Linux `SIGPIPE` behavior applies. |
+
+Use `file_open` to keep a file open across calls, or pass an existing descriptor such as `0` (stdin) or `1` (stdout). Both functions handle raw bytes, without adding or looking for a NUL terminator. Zero-byte requests return 0 without touching the descriptor or buffer. I/O errors, including `EAGAIN` on nonblocking descriptors, return -1.
